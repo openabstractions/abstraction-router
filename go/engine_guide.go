@@ -1,7 +1,11 @@
 package router
 
 import (
+	"slices"
 	"sort"
+	"strings"
+
+	"github.com/openabstractions/abstraction-model/identity"
 
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
 	content "github.com/openabstractions/abstraction-storage/go/abstraction/storage/content"
@@ -122,5 +126,33 @@ func composeEngineGuide(families []Family, held []HeldObject, hosts []*Host) []F
 			return x.Digest < y.Digest
 		})
 	}
+	return families
+}
+
+// composeOfferedFamilies overlays display-only associations on a copy of the
+// surveyed inventory. A family with only offers supplies no route or object.
+func composeOfferedFamilies(families []Family, aliases map[string]string, offers []ModelEngine, title func(string) string) []Family {
+	families = slices.Clone(families)
+	positions := make(map[string]int, len(families))
+	for i, family := range families {
+		positions[family.Family] = i
+	}
+	for _, offer := range offers {
+		name := aliases[strings.ToLower(offer.Model)]
+		if name == "" {
+			name = identity.Family(offer.Model)
+		}
+		if name == "" {
+			continue
+		}
+		i, found := positions[name]
+		if !found {
+			i = len(families)
+			positions[name] = i
+			families = append(families, Family{Family: name, Title: title(name)})
+		}
+		families[i].Offered = append(families[i].Offered, offer)
+	}
+	sort.Slice(families, func(i, j int) bool { return families[i].Family < families[j].Family })
 	return families
 }

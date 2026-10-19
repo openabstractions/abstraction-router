@@ -43,10 +43,9 @@ func (r *Router) standingReader() HostedStandingReader {
 
 // RouteFor is Route for the caller ctx carries: when more than one permitted
 // hosted server could serve the request, they are ranked by that caller's
-// standing (UseHostedStanding). ctx carries the caller only; a fresh survey
-// runs as Route's does.
+// standing (UseHostedStanding). The caller bounds any needed survey.
 func (r *Router) RouteFor(ctx context.Context, req Request) (*Decision, time.Time) {
-	s := r.latest(req.Fresh)
+	s, _ := r.latest(ctx, req.Fresh, req.Model)
 	return r.routeSnapshot(ctx, req, s)
 }
 

@@ -53,12 +53,19 @@ type Preset struct {
 // Model is one hosted model's documented capabilities. An absent field is a
 // fact the provider does not document, and stays unknown.
 type Model struct {
-	Input            []string   `json:"input,omitempty"`
-	Output           []string   `json:"output,omitempty"`
-	Tools            *bool      `json:"tools,omitempty"`
-	StructuredOutput *bool      `json:"structured_output,omitempty"`
-	Reasoning        *Reasoning `json:"reasoning,omitempty"`
-	Extensions       []string   `json:"extensions,omitempty"`
+	Input            []string `json:"input,omitempty"`
+	Output           []string `json:"output,omitempty"`
+	Tools            *bool    `json:"tools,omitempty"`
+	StructuredOutput *bool    `json:"structured_output,omitempty"`
+	// ToolsStrict, ToolsRequired and ToolsParallel are the documented tool
+	// features (architect ruling 2026-11-22 review, ruling 4): strict tool
+	// schemas on this preset's address, a required or named tool_choice in
+	// the mode a request gets by default, and parallel_tool_calls.
+	ToolsStrict   *bool      `json:"tools_strict,omitempty"`
+	ToolsRequired *bool      `json:"tools_required,omitempty"`
+	ToolsParallel *bool      `json:"tools_parallel,omitempty"`
+	Reasoning     *Reasoning `json:"reasoning,omitempty"`
+	Extensions    []string   `json:"extensions,omitempty"`
 }
 
 // Reasoning is how a hosted model takes abstraction.inference/chat@3

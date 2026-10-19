@@ -38,9 +38,9 @@ To restrict selection, populate `request.allowed->hosts`. An empty allowance
 never turns into an unrestricted request. This governs the router's decisions;
 it cannot stop an application accessing a model host directly.
 
-Run `openabstractions serve router-v1` from a locally built executable. Clients
-and host share the `ABSTRACTION_ROUTER_ENDPOINT` override; the host also accepts
-`--endpoint`. The framed router-v1 endpoint is separate from legacy router/HTTP
+Run `openabstractions serve router-v1` from a locally built executable. The host
+takes the `ABSTRACTION_ROUTER_ENDPOINT` override or `--endpoint`; a client takes
+the endpoint the facade resolves or one its caller supplies. The framed router-v1 endpoint is separate from legacy router/HTTP
 surfaces. The command runs a foreground Go process, not an OS service installer.
 
 C++17 and CMake 3.16 are required. `abstraction_router` depends on

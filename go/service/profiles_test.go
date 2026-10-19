@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -92,23 +93,23 @@ func TestModalitiesNativeService(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
-	got, err := client.New(endpoint).Modalities("", 64)
+	got, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Modalities("", 64)
 	if err != nil || got.Outcome != wire.ModalityOutcomePage || len(got.Modalities) != len(router.SeedProfiles) {
 		t.Fatalf("native %+v %v", got, err)
 	}
 	provider.SetHosts(&router.Host{Profiles: []string{"org/custom@1"}})
-	first, err := client.New(endpoint).Modalities("", 1)
+	first, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Modalities("", 1)
 	if err != nil || first.Next == "" {
 		t.Fatalf("first %+v %v", first, err)
 	}
 	provider.SetHosts()
-	gap, err := client.New(endpoint).Modalities(first.Next, 1)
+	gap, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Modalities(first.Next, 1)
 	if err != nil || gap.Outcome != wire.ModalityOutcomeGap || len(gap.Modalities) != 0 {
 		t.Fatalf("gap %+v %v", gap, err)
 	}
 	for i, want := range []wire.ModalityOutcome{wire.ModalityOutcomeNotPermitted, wire.ModalityOutcomeUnavailable} {
 		state.Store(int32(i + 1))
-		got, err := client.New(endpoint).Modalities("", 64)
+		got, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Modalities("", 64)
 		if err != nil || got.Outcome != want || len(got.Modalities) != 0 || got.Next != "" || got.Complete {
 			t.Fatalf("authority %+v %v", got, err)
 		}

@@ -1,23 +1,15 @@
 #pragma once
 #include <abstraction/router/rec.h>
 #include <abstraction/ipc/frame.hpp>
-#include <abstraction/facade/bootstrap.hpp>
-#include <cstdlib>
 #include <optional>
 
 namespace abstraction::router {
 
-inline std::string default_endpoint() {
-    if (const char* value = std::getenv("ABSTRACTION_ROUTER_ENDPOINT")) {
-        if (*value) return value;
-    }
-    return abstraction::facade::bootstrap::installed_endpoint("router-v1");
-}
-
 // Client only: all inventory and selection behavior remains in the Go provider.
+// Resolve a router or deliberately supply its endpoint before constructing it.
 class Client {
 public:
-    explicit Client(std::string endpoint = default_endpoint()) : endpoint_(std::move(endpoint)) {}
+    explicit Client(std::string endpoint) : endpoint_(std::move(endpoint)) {}
     // Explicit operation scope; copies retain the same absolute deadline.
     Client(std::string endpoint, ipc::Deadline deadline)
         : endpoint_(std::move(endpoint)), deadline_(deadline) {}

@@ -1,6 +1,7 @@
 package router
 
 import (
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -78,14 +79,33 @@ const roleWeights = "weights"
 func (r *Router) SetHeld(held []HeldObject) {
 	r.heldMu.Lock()
 	defer r.heldMu.Unlock()
-	r.held = append([]HeldObject(nil), held...)
+	if !reflect.DeepEqual(r.held, held) && (len(r.held) != 0 || len(held) != 0) {
+		r.held = append([]HeldObject(nil), held...)
+		r.heldGen.Add(1)
+	}
 }
 
 // Held is what the router was last told this machine holds.
 func (r *Router) Held() []HeldObject {
+	held, _ := r.heldView()
+	return held
+}
+
+func (r *Router) heldView() ([]HeldObject, uint64) {
 	r.heldMu.Lock()
 	defer r.heldMu.Unlock()
-	return append([]HeldObject(nil), r.held...)
+	return append([]HeldObject(nil), r.held...), r.heldGen.Load()
+}
+
+// SetHeldDemand installs fn, called without blocking each time a survey
+// asks for a survey. The inventory owner uses it to refresh a
+// store with no watch coverage on demand. A nil fn removes it.
+func (r *Router) SetHeldDemand(fn func()) {
+	if fn == nil {
+		r.heldDemand.Store(nil)
+		return
+	}
+	r.heldDemand.Store(&fn)
 }
 
 // provenance indexes the stores holding each family and each name match

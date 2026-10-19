@@ -16,13 +16,15 @@
       "profiles": ["chat"],
       "model_context": 1048576,
       "model_context_source": "DeepSeek API reference, GET /models context_window for deepseek-flash and deepseek-v4-pro, read 2026-11-08",
-      "models_source": "DeepSeek API docs read 2026-11-12: api-docs.deepseek.com/quick_start/pricing (image input on deepseek-flash only; JSON output is json_object, no schema), /api/create-chat-completion (reasoning_effort none, low, high, max; medium reads as high; default high; no reasoning budget), /guides/thinking_mode",
+      "models_source": "DeepSeek API docs read 2026-11-12: api-docs.deepseek.com/quick_start/pricing (image input on deepseek-flash only; JSON output is json_object, no schema), /api/create-chat-completion (reasoning_effort none, low, high, max; medium reads as high; default high; no reasoning budget), /guides/thinking_mode. Read 2026-11-24: /api/create-chat-completion (required and named tool_choice return 400 in thinking mode, which is on by default; no parallel_tool_calls parameter), /guides/tool_calls (strict is a beta feature of https://api.deepseek.com/beta only)",
       "models": {
         "deepseek-flash": {
           "input": ["text", "image"],
           "output": ["text"],
           "tools": true,
           "structured_output": false,
+          "tools_strict": false,
+          "tools_required": false,
           "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high"}, "default": "high"},
           "extensions": ["openai/reasoning_effort"]
         },
@@ -31,6 +33,8 @@
           "output": ["text"],
           "tools": true,
           "structured_output": false,
+          "tools_strict": false,
+          "tools_required": false,
           "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high"}, "default": "high"},
           "extensions": ["openai/reasoning_effort"]
         }

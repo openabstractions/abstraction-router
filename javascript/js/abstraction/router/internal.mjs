@@ -150,6 +150,15 @@ export const ModalityOutcome = Object.freeze({
   NotPermitted: "not_permitted",
 });
 
+export const HostsObservationOutcome = Object.freeze({
+  Changed: "changed",
+  Unchanged: "unchanged",
+  Gap: "gap",
+  Forbidden: "forbidden",
+  Unavailable: "unavailable",
+  Invalid: "invalid",
+});
+
 export const ServiceErrorCode = Object.freeze({
   HandlerError: "handler_error",
   InvalidResult: "invalid_result",
@@ -298,9 +307,46 @@ function writeReasoningSupport(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeVoice(out, v, depth) {
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.name).length; if (n > 128) throw new Refusal("bad_value",0); }
+  { const n = v.languages.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.languages)) { for (const oaElement of v.languages) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 35) throw new Refusal("bad_value",0); }
+  } } }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "id");
+  out.ascii(": ");
+  esc(out, v.id);
+  if (v.name !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "name");
+    out.ascii(": ");
+    esc(out, v.name);
+  }
+  if (v.languages.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "languages");
+    out.ascii(": ");
+    strs(out, v.languages, depth + 1);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeModelCapabilities(out, v, depth) {
   if (v.tools !== undefined && (typeof v.tools !== "boolean")) throw new Refusal("wrong_type", 0);
   if (v.structuredOutput !== undefined && (typeof v.structuredOutput !== "boolean")) throw new Refusal("wrong_type", 0);
+  if (v.toolsStrict !== undefined && (typeof v.toolsStrict !== "boolean")) throw new Refusal("wrong_type", 0);
+  if (v.toolsRequired !== undefined && (typeof v.toolsRequired !== "boolean")) throw new Refusal("wrong_type", 0);
+  if (v.toolsParallel !== undefined && (typeof v.toolsParallel !== "boolean")) throw new Refusal("wrong_type", 0);
   { const n = v.input.length; if (n > 16) throw new Refusal("bad_value",0); }
   if (Array.isArray(v.input)) { for (const oaElement of v.input) { if (typeof oaElement === "string") {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
@@ -310,6 +356,7 @@ function writeModelCapabilities(out, v, depth) {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
   } } }
   { const n = v.extensions.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = v.voices.length; if (n > 256) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   let first = true;
   if (v.input.length !== 0) {
@@ -365,11 +412,48 @@ function writeModelCapabilities(out, v, depth) {
     out.ascii(": ");
     strs(out, v.extensions, depth + 1);
   }
+  if (v.voices.length !== 0) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "voices");
+    out.ascii(": ");
+    writeList(out, v.voices, depth + 1, writeVoice);
+  }
+  if (v.toolsStrict !== undefined) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tools_strict");
+    out.ascii(": ");
+    out.ascii(v.toolsStrict ? "true" : "false");
+  }
+  if (v.toolsRequired !== undefined) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tools_required");
+    out.ascii(": ");
+    out.ascii(v.toolsRequired ? "true" : "false");
+  }
+  if (v.toolsParallel !== undefined) {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "tools_parallel");
+    out.ascii(": ");
+    out.ascii(v.toolsParallel ? "true" : "false");
+  }
   if (!first) { out.byte(0x0a); pad(out, depth); }
   out.byte(0x7d);
 }
 
 function writeAlias(out, v, depth) {
+  if (v.outputLength < 0n || v.outputLength > 9223372036854775807n) throw new Refusal("bad_value",0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -442,6 +526,14 @@ function writeAlias(out, v, depth) {
     out.ascii(": ");
     writeModelCapabilities(out, v.capabilities, depth + 1);
   }
+  if (v.outputLength !== 0n) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "output_length");
+    out.ascii(": ");
+    num(out, v.outputLength);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -478,6 +570,8 @@ function writeEngine(out, v, depth) {
   { const n = ENC.encode(v.name).length; if (n > 256) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.version).length; if (n > 256) throw new Refusal("bad_value",0); }
   { const n = ENC.encode(v.source).length; if (n > 256) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.binding).length; if (n > 32) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.bindingReason).length; if (n > 256) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -504,6 +598,22 @@ function writeEngine(out, v, depth) {
   esc(out, "source");
   out.ascii(": ");
   esc(out, v.source);
+  if (v.binding !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "binding");
+    out.ascii(": ");
+    esc(out, v.binding);
+  }
+  if (v.bindingReason !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "binding_reason");
+    out.ascii(": ");
+    esc(out, v.bindingReason);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -658,6 +768,7 @@ function writeModelObject(out, v, depth) {
 function writeFamily(out, v, depth) {
   { const n = ENC.encode(v.title).length; if (n > 128) throw new Refusal("bad_value",0); }
   { const n = v.objects.length; if (n > 65536) throw new Refusal("bad_value",0); }
+  { const n = v.offered.length; if (n > 65536) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -710,6 +821,14 @@ function writeFamily(out, v, depth) {
     out.ascii(": ");
     writeList(out, v.objects, depth + 1, writeModelObject);
   }
+  if (v.offered.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "offered");
+    out.ascii(": ");
+    writeList(out, v.offered, depth + 1, writeModelEngine);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -733,8 +852,76 @@ function writeModelsSnapshot(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeResidentModel(out, v, depth) {
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw new Refusal("bad_value",0); }
+  { const n = v.cards.length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.cards)) { for (const oaElement of v.cards) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = ENC.encode(v.loadedBy).length; if (n > 16) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.loadReason).length; if (n > 256) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "model");
+  out.ascii(": ");
+  esc(out, v.model);
+  if (v.cards.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "cards");
+    out.ascii(": ");
+    strs(out, v.cards, depth + 1);
+  }
+  if (v.bytes !== 0n) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "bytes");
+    out.ascii(": ");
+    num(out, v.bytes);
+  }
+  if (v.lastUsed !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "last_used");
+    out.ascii(": ");
+    esc(out, writeTimestamp(v.lastUsed));
+  }
+  if (v.unloadAt !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "unload_at");
+    out.ascii(": ");
+    esc(out, writeTimestamp(v.unloadAt));
+  }
+  if (v.loadedBy !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "loaded_by");
+    out.ascii(": ");
+    esc(out, v.loadedBy);
+  }
+  if (v.loadReason !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "load_reason");
+    out.ascii(": ");
+    esc(out, v.loadReason);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeHostState(out, v, depth) {
   { const n = v.engines.length; if (n > 64) throw new Refusal("bad_value",0); }
+  { const n = v.residents.length; if (n > 256) throw new Refusal("bad_value",0); }
     if (v.availabilityCause !== null) {
     if (typeof v.availabilityCause !== "string") throw new Refusal("wrong_type",0);
     }
@@ -843,6 +1030,14 @@ function writeHostState(out, v, depth) {
     esc(out, "engines");
     out.ascii(": ");
     writeList(out, v.engines, depth + 1, writeEngine);
+  }
+  if (v.residents.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "residents");
+    out.ascii(": ");
+    writeList(out, v.residents, depth + 1, writeResidentModel);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1053,6 +1248,7 @@ function writeOfferRequest(out, v, depth) {
 
 function writeOffer(out, v, depth) {
   { const n = ENC.encode(v.title).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (v.output < 0n || v.output > 9223372036854775807n) throw new Refusal("bad_value",0);
     if (typeof v.contextSource !== "string") throw new Refusal("wrong_type",0);
   out.byte(0x7b);
   out.byte(0x0a);
@@ -1105,6 +1301,14 @@ function writeOffer(out, v, depth) {
     esc(out, "title");
     out.ascii(": ");
     esc(out, v.title);
+  }
+  if (v.output !== 0n) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "output");
+    out.ascii(": ");
+    num(out, v.output);
   }
   out.byte(0x0a);
   pad(out, depth);
@@ -1208,6 +1412,28 @@ function writeModalityPage(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeHostsObservation(out, v, depth) {
+  { const n = ENC.encode(v.next).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw new Refusal("bad_value",0);
+    if (typeof v.outcome !== "string") throw new Refusal("wrong_type",0);
+    if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "invalid") { throw new Refusal("bad_enum",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "outcome");
+  out.ascii(": ");
+  esc(out, v.outcome);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "next");
+  out.ascii(": ");
+  esc(out, v.next);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOARouterModalitiesArguments(out, v, depth) {
   { const n = ENC.encode(v.cursor).length; if (n > 256) throw new Refusal("bad_value",0); }
   out.byte(0x7b);
@@ -1300,7 +1526,30 @@ function writeOARouterObserveOfferArguments(out, v, depth) {
   out.byte(0x7d);
 }
 
+function writeOARouterObserveHostsArguments(out, v, depth) {
+  { const n = ENC.encode(v.after).length; if (n > 256) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw new Refusal("bad_value",0);
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "after");
+  out.ascii(": ");
+  esc(out, v.after);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wait_ms");
+  out.ascii(": ");
+  num(out, v.waitMs);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeOAServiceFrame(out, v, depth) {
+  if (v.timeoutMs !== undefined && (typeof v.timeoutMs !== "bigint")) throw new Refusal("wrong_type", 0);
+  if (v.timeoutMs !== undefined && v.timeoutMs !== null && (v.timeoutMs < -9223372036854775808n || v.timeoutMs > 9223372036854775807n)) throw new Refusal("number_spelling", 0);
   out.byte(0x7b);
   out.byte(0x0a);
   pad(out, depth + 1);
@@ -1325,6 +1574,14 @@ function writeOAServiceFrame(out, v, depth) {
   esc(out, "arguments");
   out.ascii(": ");
   for (const byte of (typeof v.arguments === "string" ? ENC.encode(v.arguments) : v.arguments)) out.byte(byte);
+  if (v.timeoutMs !== undefined) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "timeout_ms");
+    out.ascii(": ");
+    num(out, v.timeoutMs);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1451,6 +1708,18 @@ function writeOARouterObserveOfferResult(out, v, depth) {
   esc(out, "value");
   out.ascii(": ");
   writeOfferObservation(out, v.value, depth + 1);
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeOARouterObserveHostsResult(out, v, depth) {
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "value");
+  out.ascii(": ");
+  writeHostsObservation(out, v.value, depth + 1);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -1865,15 +2134,27 @@ export function newReasoningSupport() {
   return { efforts: [], budget: false, defaultEffort: null };
 }
 
+// One voice a speech alias speaks. id is what abstraction.inference/speech@1
+// SpeechRequest voice takes for this alias. name is its display name, empty
+// when the provider states none. languages are the BCP 47 tags it speaks, in
+// the provider's order; empty when unstated. Display data; it grants nothing.
+export function newVoice() {
+  return { id: "", name: "", languages: [] };
+}
+
 // What one alias on its host takes and gives: input and output modalities
 // (text, image, audio, video), tool calls, structured output, its reasoning
-// controls and the chat@3 extension names it supports. Sources in order: the
-// catalogue entry for the model, then the engine's own facts (a loaded vision
-// projector, the chat template's tool section), then the hosted provider's
-// model listing. A fact no source states is absent, never guessed. Display
-// data; it grants nothing.
+// controls, the chat@3 extension names it supports and, for a speech alias, the
+// voices it speaks. tools_strict is true when it holds a tool's arguments to
+// that tool's schema for a strict tool, tools_required when it honours a
+// required or named tool choice, and tools_parallel when it takes parallel tool
+// calls; abstraction.inference/chat@3 passes each of these to a model that
+// states it and refuses it otherwise. Sources in order: the catalogue entry for
+// the model, then the engine's own facts (a loaded vision projector, the chat
+// template's tool section), then the hosted provider's model listing. A fact no
+// source states is absent, never guessed. Display data; it grants nothing.
 export function newModelCapabilities() {
-  return { input: [], output: [], tools: undefined, structuredOutput: undefined, reasoning: null, extensions: [] };
+  return { input: [], output: [], tools: undefined, structuredOutput: undefined, reasoning: null, extensions: [], voices: [], toolsStrict: undefined, toolsRequired: undefined, toolsParallel: undefined };
 }
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
@@ -1891,8 +2172,11 @@ export function newModelCapabilities() {
 // limit the host currently reports: the loaded value when the model is
 // resident, otherwise its configured value when the host reports one; zero when
 // unknown. A nonpositive or contradictory effective value is omitted.
+// output_length is the output token limit the host's model listing or the
+// engine package's profile key output states for this alias, the listing first;
+// zero when neither states one.
 export function newAlias() {
-  return { host: "", name: "", resident: false, servable: false, hosted: false, profiles: [], heldIn: [], contextLength: 0n, effectiveContextLength: 0n, capabilities: null };
+  return { host: "", name: "", resident: false, servable: false, hosted: false, profiles: [], heldIn: [], contextLength: 0n, effectiveContextLength: 0n, capabilities: null, outputLength: 0n };
 }
 
 // One [role-bearing
@@ -1910,9 +2194,13 @@ export function newComponent() {
 // The provider's selected program loading weights (vocabulary D12), identified
 // within its host and registration generation. Version is omitted when
 // unreported. Source is display provenance, never an executable path or
-// authority claim.
+// authority claim. binding is the engine's binding kind by its wire word and
+// binding_reason its recorded reason, projected from the provider's endpoint
+// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
+// the engine's Technical details; both are omitted when the provider declared
+// none.
 export function newEngine() {
-  return { id: "", name: "", version: "", source: "" };
+  return { id: "", name: "", version: "", source: "", binding: "", bindingReason: "" };
 }
 
 // An explicit configured content-object-to-engine association from the accepted
@@ -1949,32 +2237,51 @@ export function newModelObject() {
 // for either way; components exists to say the family answers for a part, not a
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
-// never asked for.
+// never asked for. offered carries engine associations from kept registry model
+// offers for models the PC lacks, each with source offer.
 export function newFamily() {
-  return { family: "", names: [], heldIn: [], familySource: "", components: [], title: "", objects: [] };
+  return { family: "", names: [], heldIn: [], familySource: "", components: [], title: "", objects: [], offered: [] };
 }
 
 export function newModelsSnapshot() {
   return { observation: newObservation(), models: [] };
 }
 
-// domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-// itself, and each host that runtime reports, named <remote>/<host>, with
-// domain <remote>. The remote runtime's names, states and credential names are
-// its own; its credentials stay on it. profiles are what the host serves: those
-// its registration declares, or its wire's default (every seeded profile for a
-// host on this machine and openai-compatible, chat for another wire).
-// declared_by names what registered the host: operator for a person's
-// configuration, the product's name (ollama, lmstudio, docker-model-runner,
-// foundry-local) for a host that product's own record declared, or default for
-// a built-in address; it is omitted when unknown. A hosted host is a provider
-// endpoint reached over the network by its wire kind, one of wire_kinds or
-// <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-// service applies to its listing and requests; the snapshot carries the name
-// and never a header value. A listing the applier refuses reads up false with
-// why credential:<outcome>:<name>. A host on this machine omits all three.
+// One model a host holds loaded now, as its host reports it. model is a name in
+// the host's resident list. cards are the abstraction.resource/table@1
+// resources the model occupies, card:<n>, one per card. bytes is the memory the
+// host reports the model holds. last_used is when a request last used it.
+// unload_at is when the host unloads it if nothing uses it: last_used plus the
+// holder's idle time for OA's model host, and the host's own expiry for any
+// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+// the model and lent it to the engine, and engine when the engine read the
+// model file itself; load_reason is then the one-line reason the loan was not
+// made. Each host adapter fills what its host reports and omits the rest.
+// Display data; abstraction.resource/table@1 stays the authority for holds and
+// accounting.
+export function newResidentModel() {
+  return { model: "", cards: [], bytes: 0n, lastUsed: "", unloadAt: "", loadedBy: "", loadReason: "" };
+}
+
+// residents details each resident model its host reports facts for: its cards,
+// size, last use and unload time. domain names the remote runtime a host
+// belongs to: an oa-remote@1 host lists itself, and each host that runtime
+// reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+// names, states and credential names are its own; its credentials stay on it.
+// profiles are what the host serves: those its registration declares, or its
+// wire's default (every seeded profile for a host on this machine and
+// openai-compatible, chat for another wire). declared_by names what registered
+// the host: operator for a person's configuration, the product's name (ollama,
+// lmstudio, docker-model-runner, foundry-local) for a host that product's own
+// record declared, or default for a built-in address; it is omitted when
+// unknown. A hosted host is a provider endpoint reached over the network by its
+// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+// abstraction.credentials entry the service applies to its listing and
+// requests; the snapshot carries the name and never a header value. A listing
+// the applier refuses reads up false with why credential:<outcome>:<name>. A
+// host on this machine omits all three.
 export function newHostState() {
-  return { host: "", base: "", up: false, why: "", installed: 0n, resident: [], servable: false, hosted: false, wire: "", credential: "", declaredBy: "", profiles: [], domain: "", availabilityCause: null, engines: [] };
+  return { host: "", base: "", up: false, why: "", installed: 0n, resident: [], servable: false, hosted: false, wire: "", credential: "", declaredBy: "", profiles: [], domain: "", availabilityCause: null, engines: [], residents: [] };
 }
 
 export function newAsk() {
@@ -2011,9 +2318,10 @@ export function newOfferRequest() {
 // profile without a context window. input is context minus the request's
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
-// the family's display name as in Family.
+// the family's display name as in Family. output is the smallest output_length
+// across the counted aliases that state one, 0 when none does.
 export function newOffer() {
-  return { family: "", names: [], servers: [], context: 0n, contextSource: "", input: 0n, unknown: [], title: "" };
+  return { family: "", names: [], servers: [], context: 0n, contextSource: "", input: 0n, unknown: [], title: "", output: 0n };
 }
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -2041,6 +2349,15 @@ export function newModalityPage() {
   return { outcome: "", modalities: [], next: "", complete: false };
 }
 
+// Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+// the next cursor; an empty after answers changed at once with the current
+// cursor. Gap carries the supplied cursor; restart with an empty after.
+// Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+// the caller reads Hosts again.
+export function newHostsObservation() {
+  return { outcome: "", next: "" };
+}
+
 function newOARouterModalitiesArguments() {
   return { cursor: "", limit: 0n };
 }
@@ -2065,8 +2382,12 @@ function newOARouterObserveOfferArguments() {
   return { request: newOfferRequest(), cursor: "", waitMs: 0n };
 }
 
+function newOARouterObserveHostsArguments() {
+  return { after: "", waitMs: 0n };
+}
+
 function newOAServiceFrame() {
-  return { version: 0, service: "", method: "", arguments: "" };
+  return { version: 0, service: "", method: "", arguments: "", timeoutMs: undefined };
 }
 
 function newOAServiceReply() {
@@ -2099,6 +2420,10 @@ function newOARouterOfferResult() {
 
 function newOARouterObserveOfferResult() {
   return { value: newOfferObservation() };
+}
+
+function newOARouterObserveHostsResult() {
+  return { value: newHostsObservation() };
 }
 
 function readHostAllowance(r) {
@@ -2321,6 +2646,58 @@ function readReasoningSupport(r) {
   return v;
 }
 
+function readVoice(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newVoice();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "id") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.id = r.string();
+      } else if (key === "name") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.name = r.string();
+      } else if (key === "languages") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.languages = r.strList();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.id).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.name).length; if (n > 128) throw r.refuse("bad_value"); }
+  { const n = v.languages.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.languages)) { for (const oaElement of v.languages) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 35) throw r.refuse("bad_value"); }
+  } } }
+  return v;
+}
+
 function readModelCapabilities(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -2362,6 +2739,22 @@ function readModelCapabilities(r) {
         if (seen & 32) throw r.refuse("duplicate_field");
         seen |= 32;
         v.extensions = r.strList();
+      } else if (key === "voices") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.voices = readList(r, readVoice);
+      } else if (key === "tools_strict") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.toolsStrict = r.boolean();
+      } else if (key === "tools_required") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.toolsRequired = r.boolean();
+      } else if (key === "tools_parallel") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.toolsParallel = r.boolean();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2384,6 +2777,7 @@ function readModelCapabilities(r) {
   { const n = ENC.encode(oaElement).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
   } } }
   { const n = v.extensions.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = v.voices.length; if (n > 256) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -2444,6 +2838,10 @@ function readAlias(r) {
         if (seen & 512) throw r.refuse("duplicate_field");
         seen |= 512;
         v.capabilities = readModelCapabilities(r);
+      } else if (key === "output_length") {
+        if (seen & 1024) throw r.refuse("duplicate_field");
+        seen |= 1024;
+        v.outputLength = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2458,6 +2856,7 @@ function readAlias(r) {
   r.pos++;
   r.depth--;
   if (((seen & 15) >>> 0) !== 15) throw r.refuse("missing_field");
+  if (v.outputLength < 0n || v.outputLength > 9223372036854775807n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -2540,6 +2939,14 @@ function readEngine(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.source = r.string();
+      } else if (key === "binding") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.binding = r.string();
+      } else if (key === "binding_reason") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.bindingReason = r.string();
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2558,6 +2965,8 @@ function readEngine(r) {
   { const n = ENC.encode(v.name).length; if (n > 256) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.version).length; if (n > 256) throw r.refuse("bad_value"); }
   { const n = ENC.encode(v.source).length; if (n > 256) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.binding).length; if (n > 32) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.bindingReason).length; if (n > 256) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -2761,6 +3170,10 @@ function readFamily(r) {
         if (seen & 64) throw r.refuse("duplicate_field");
         seen |= 64;
         v.objects = readList(r, readModelObject);
+      } else if (key === "offered") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.offered = readList(r, readModelEngine);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2777,6 +3190,7 @@ function readFamily(r) {
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
   { const n = ENC.encode(v.title).length; if (n > 128) throw r.refuse("bad_value"); }
   { const n = v.objects.length; if (n > 65536) throw r.refuse("bad_value"); }
+  { const n = v.offered.length; if (n > 65536) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -2819,6 +3233,75 @@ function readModelsSnapshot(r) {
   r.pos++;
   r.depth--;
   if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  return v;
+}
+
+function readResidentModel(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newResidentModel();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "model") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.model = r.string();
+      } else if (key === "cards") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.cards = r.strList();
+      } else if (key === "bytes") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.bytes = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "last_used") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.lastUsed = readTimestamp(r);
+      } else if (key === "unload_at") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.unloadAt = readTimestamp(r);
+      } else if (key === "loaded_by") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.loadedBy = r.string();
+      } else if (key === "load_reason") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.loadReason = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.model).length; if (n < 1 || n > 256) throw r.refuse("bad_value"); }
+  { const n = v.cards.length; if (n > 64) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.cards)) { for (const oaElement of v.cards) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  { const n = ENC.encode(v.loadedBy).length; if (n > 16) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.loadReason).length; if (n > 256) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -2899,6 +3382,10 @@ function readHostState(r) {
         if (seen & 16384) throw r.refuse("duplicate_field");
         seen |= 16384;
         v.engines = readList(r, readEngine);
+      } else if (key === "residents") {
+        if (seen & 32768) throw r.refuse("duplicate_field");
+        seen |= 32768;
+        v.residents = readList(r, readResidentModel);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -2914,6 +3401,7 @@ function readHostState(r) {
   r.depth--;
   if (((seen & 127) >>> 0) !== 127) throw r.refuse("missing_field");
   { const n = v.engines.length; if (n > 64) throw r.refuse("bad_value"); }
+  { const n = v.residents.length; if (n > 256) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -3246,6 +3734,10 @@ function readOffer(r) {
         if (seen & 128) throw r.refuse("duplicate_field");
         seen |= 128;
         v.title = r.string();
+      } else if (key === "output") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.output = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -3261,6 +3753,7 @@ function readOffer(r) {
   r.depth--;
   if (((seen & 63) >>> 0) !== 63) throw r.refuse("missing_field");
   { const n = ENC.encode(v.title).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (v.output < 0n || v.output > 9223372036854775807n) throw r.refuse("bad_value");
   return v;
 }
 
@@ -3417,6 +3910,51 @@ function readModalityPage(r) {
   } } }
   { const n = ENC.encode(v.next).length; if (n > 256) throw r.refuse("bad_value"); }
     if (v.outcome !== "page" && v.outcome !== "gap" && v.outcome !== "invalid" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "not_permitted") { throw r.refuse("bad_enum"); }
+  return v;
+}
+
+function readHostsObservation(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newHostsObservation();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "outcome") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.outcome = r.string();
+      } else if (key === "next") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.next = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.next).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.next)) throw r.refuse("bad_value");
+    if (v.outcome !== "changed" && v.outcome !== "unchanged" && v.outcome !== "gap" && v.outcome !== "forbidden" && v.outcome !== "unavailable" && v.outcome !== "invalid") { throw r.refuse("bad_enum"); }
   return v;
 }
 
@@ -3644,6 +4182,48 @@ function readOARouterObserveOfferArguments(r) {
   return v;
 }
 
+function readOARouterObserveHostsArguments(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARouterObserveHostsArguments();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "after") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.after = r.string();
+      } else if (key === "wait_ms") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.waitMs = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 3) >>> 0) !== 3) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.after).length; if (n > 256) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.after)) throw r.refuse("bad_value");
+  if (v.waitMs < 0n || v.waitMs > 30000n) throw r.refuse("bad_value");
+  return v;
+}
+
 function readOAServiceFrame(r) {
   if (r.at() !== 0x7b) throw r.refuse("wrong_type");
   r.enter();
@@ -3676,6 +4256,10 @@ function readOAServiceFrame(r) {
         if (seen & 8) throw r.refuse("duplicate_field");
         seen |= 8;
         v.arguments = r.rawValue();
+      } else if (key === "timeout_ms") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.timeoutMs = r.integer(-9223372036854775808n, 9223372036854775807n);
       } else {
         throw r.refuse("unknown_field");
       }
@@ -3991,6 +4575,41 @@ function readOARouterObserveOfferResult(r) {
   return v;
 }
 
+function readOARouterObserveHostsResult(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newOARouterObserveHostsResult();
+  let seen = 0;
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "value") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.value = readHostsObservation(r);
+      } else {
+        throw r.refuse("unknown_field");
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  return v;
+}
+
 export function decode(data) {
   const r = new Reader(data);
   r.ws();
@@ -4006,6 +4625,7 @@ const JSON_RECORDS = Object.freeze({
   Caller: [writeCaller, readCaller],
   Observation: [writeObservation, readObservation],
   ReasoningSupport: [writeReasoningSupport, readReasoningSupport],
+  Voice: [writeVoice, readVoice],
   ModelCapabilities: [writeModelCapabilities, readModelCapabilities],
   Alias: [writeAlias, readAlias],
   Component: [writeComponent, readComponent],
@@ -4014,6 +4634,7 @@ const JSON_RECORDS = Object.freeze({
   ModelObject: [writeModelObject, readModelObject],
   Family: [writeFamily, readFamily],
   ModelsSnapshot: [writeModelsSnapshot, readModelsSnapshot],
+  ResidentModel: [writeResidentModel, readResidentModel],
   HostState: [writeHostState, readHostState],
   Ask: [writeAsk, readAsk],
   HostsSnapshot: [writeHostsSnapshot, readHostsSnapshot],
@@ -4024,6 +4645,7 @@ const JSON_RECORDS = Object.freeze({
   OfferSnapshot: [writeOfferSnapshot, readOfferSnapshot],
   OfferObservation: [writeOfferObservation, readOfferObservation],
   ModalityPage: [writeModalityPage, readModalityPage],
+  HostsObservation: [writeHostsObservation, readHostsObservation],
 });
 
 // toJson writes one record, named by kind, as JSON laid out as this module's
@@ -4113,31 +4735,35 @@ _serviceRecords["PickRequest"] = [["model","string","never"],["fresh","bool","ne
 _serviceRecords["Caller"] = [["userDescription","string","never"],["pathDescription","string","never"],];
 _serviceRecords["Observation"] = [["caller","Caller","never"],["tookMs","i64","never"],["cacheAgeMs","i64","never"],];
 _serviceRecords["ReasoningSupport"] = [["efforts","list<string>","never"],["budget","bool","zero"],["defaultEffort","string","absent"],];
-_serviceRecords["ModelCapabilities"] = [["input","list<string>","zero"],["output","list<string>","zero"],["tools","bool","absent"],["structuredOutput","bool","absent"],["reasoning","ReasoningSupport","absent"],["extensions","list<string>","zero"],];
-_serviceRecords["Alias"] = [["host","string","never"],["name","string","never"],["resident","bool","never"],["servable","bool","never"],["hosted","bool","zero"],["profiles","list<string>","zero"],["heldIn","list<string>","zero"],["contextLength","i64","zero"],["effectiveContextLength","i64","zero"],["capabilities","ModelCapabilities","absent"],];
+_serviceRecords["Voice"] = [["id","string","never"],["name","string","zero"],["languages","list<string>","zero"],];
+_serviceRecords["ModelCapabilities"] = [["input","list<string>","zero"],["output","list<string>","zero"],["tools","bool","absent"],["structuredOutput","bool","absent"],["reasoning","ReasoningSupport","absent"],["extensions","list<string>","zero"],["voices","list<Voice>","zero"],["toolsStrict","bool","absent"],["toolsRequired","bool","absent"],["toolsParallel","bool","absent"],];
+_serviceRecords["Alias"] = [["host","string","never"],["name","string","never"],["resident","bool","never"],["servable","bool","never"],["hosted","bool","zero"],["profiles","list<string>","zero"],["heldIn","list<string>","zero"],["contextLength","i64","zero"],["effectiveContextLength","i64","zero"],["capabilities","ModelCapabilities","absent"],["outputLength","i64","zero"],];
 _serviceRecords["Component"] = [["store","string","never"],["role","string","never"],["name","string","zero"],];
-_serviceRecords["Engine"] = [["id","string","never"],["name","string","never"],["version","string","zero"],["source","string","never"],];
+_serviceRecords["Engine"] = [["id","string","never"],["name","string","never"],["version","string","zero"],["source","string","never"],["binding","string","zero"],["bindingReason","string","zero"],];
 _serviceRecords["ModelEngine"] = [["host","string","never"],["model","string","never"],["engine","string","never"],["profiles","list<string>","never"],["source","string","never"],["role","string","zero"],];
 _serviceRecords["ModelObject"] = [["domain","string","never"],["store","string","never"],["name","string","never"],["object","string","zero"],["digest","string","zero"],["format","string","zero"],["architecture","string","zero"],["role","string","zero"],["engines","list<ModelEngine>","never"],["cause","string","never"],["why","string","never"],];
-_serviceRecords["Family"] = [["family","string","never"],["names","list<Alias>","never"],["heldIn","list<string>","zero"],["familySource","string","zero"],["components","list<Component>","zero"],["title","string","zero"],["objects","list<ModelObject>","zero"],];
+_serviceRecords["Family"] = [["family","string","never"],["names","list<Alias>","never"],["heldIn","list<string>","zero"],["familySource","string","zero"],["components","list<Component>","zero"],["title","string","zero"],["objects","list<ModelObject>","zero"],["offered","list<ModelEngine>","zero"],];
 _serviceRecords["ModelsSnapshot"] = [["observation","Observation","never"],["models","list<Family>","never"],];
-_serviceRecords["HostState"] = [["host","string","never"],["base","string","never"],["up","bool","never"],["why","string","never"],["installed","i64","never"],["resident","list<string>","never"],["servable","bool","never"],["hosted","bool","zero"],["wire","string","zero"],["credential","string","zero"],["declaredBy","string","zero"],["profiles","list<string>","zero"],["domain","string","zero"],["availabilityCause","string","absent"],["engines","list<Engine>","zero"],];
+_serviceRecords["ResidentModel"] = [["model","string","never"],["cards","list<string>","zero"],["bytes","i64","zero"],["lastUsed","string","zero"],["unloadAt","string","zero"],["loadedBy","string","zero"],["loadReason","string","zero"],];
+_serviceRecords["HostState"] = [["host","string","never"],["base","string","never"],["up","bool","never"],["why","string","never"],["installed","i64","never"],["resident","list<string>","never"],["servable","bool","never"],["hosted","bool","zero"],["wire","string","zero"],["credential","string","zero"],["declaredBy","string","zero"],["profiles","list<string>","zero"],["domain","string","zero"],["availabilityCause","string","absent"],["engines","list<Engine>","zero"],["residents","list<ResidentModel>","zero"],];
 _serviceRecords["Ask"] = [["at","string","never"],["caller","string","never"],["user","string","never"],["model","string","never"],["family","string","never"],["verdict","string","never"],["host","string","never"],];
 _serviceRecords["HostsSnapshot"] = [["observation","Observation","never"],["hosts","list<HostState>","never"],["doubled","list<string>","never"],["asked","list<Ask>","never"],];
 _serviceRecords["Decision"] = [["asked","string","never"],["family","string","never"],["verdict","string","never"],["host","string","never"],["model","string","never"],["endpoint","string","never"],["installedOn","list<string>","never"],["authorised","HostAllowance","absent"],["withheld","list<string>","never"],["loads","i64","never"],["why","string","never"],];
 _serviceRecords["PickResult"] = [["observation","Observation","never"],["decision","Decision","never"],];
 _serviceRecords["OfferRequest"] = [["profile","string","never"],["placement","string","never"],["reserve","i64","never"],["fresh","bool","never"],];
-_serviceRecords["Offer"] = [["family","string","never"],["names","list<string>","never"],["servers","list<string>","never"],["context","i64","never"],["contextSource","string","never"],["input","i64","never"],["unknown","list<string>","zero"],["title","string","zero"],];
+_serviceRecords["Offer"] = [["family","string","never"],["names","list<string>","never"],["servers","list<string>","never"],["context","i64","never"],["contextSource","string","never"],["input","i64","never"],["unknown","list<string>","zero"],["title","string","zero"],["output","i64","zero"],];
 _serviceRecords["OfferSnapshot"] = [["observation","Observation","never"],["offers","list<Offer>","never"],["outcome","string","never"],];
 _serviceRecords["OfferObservation"] = [["observation","Observation","never"],["offers","list<Offer>","never"],["outcome","string","never"],["cursor","string","never"],];
 _serviceRecords["ModalityPage"] = [["outcome","string","never"],["modalities","list<string>","never"],["next","string","never"],["complete","bool","never"],];
+_serviceRecords["HostsObservation"] = [["outcome","string","never"],["next","string","never"],];
 _serviceRecords["OARouterModalitiesArguments"] = [["cursor","string","never"],["limit","i64","never"],];
 _serviceRecords["OARouterModelsArguments"] = [["fresh","bool","never"],];
 _serviceRecords["OARouterHostsArguments"] = [["fresh","bool","never"],];
 _serviceRecords["OARouterPickArguments"] = [["request","PickRequest","never"],];
 _serviceRecords["OARouterOfferArguments"] = [["request","OfferRequest","never"],];
 _serviceRecords["OARouterObserveOfferArguments"] = [["request","OfferRequest","never"],["cursor","string","never"],["waitMs","i64","never"],];
-_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],];
+_serviceRecords["OARouterObserveHostsArguments"] = [["after","string","never"],["waitMs","i64","never"],];
+_serviceRecords["OAServiceFrame"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["arguments","json","never"],["timeoutMs","i64","absent"],];
 _serviceRecords["OAServiceReply"] = [["version","i32","never"],["service","string","never"],["method","string","never"],["ok","bool","never"],["payload","json","never"],];
 _serviceRecords["OAServiceError"] = [["code","string","never"],["message","string","never"],];
 _serviceRecords["OARouterModalitiesResult"] = [["value","ModalityPage","never"],];
@@ -4146,13 +4772,26 @@ _serviceRecords["OARouterHostsResult"] = [["value","HostsSnapshot","never"],];
 _serviceRecords["OARouterPickResult"] = [["value","PickResult","never"],];
 _serviceRecords["OARouterOfferResult"] = [["value","OfferSnapshot","never"],];
 _serviceRecords["OARouterObserveOfferResult"] = [["value","OfferObservation","never"],];
+_serviceRecords["OARouterObserveHostsResult"] = [["value","HostsObservation","never"],];
 
-function _serviceRequest(service, method, argumentsBytes) {
+function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   return _serviceEncode(writeOAServiceFrame, {
-    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes)
+    version:1, service, method, arguments:new TextDecoder("utf-8",{fatal:true}).decode(argumentsBytes), timeoutMs
   },0);
 }
 
+function _serviceExchange(transport, frame, service, method, argumentsBytes) {
+  const timedExchange = transport.exchangeFrameTimed;
+  if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
+  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
+  const decoded = _serviceDecode(readOAServiceFrame, timed, 0);
+  // The generated depth-zero writer ends its last member with 0, LF, and }.
+  const at = timed.length - 3;
+  if (decoded.timeoutMs !== 0n || timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
+    throw new Refusal("malformed", Math.max(0,at));
+  }
+  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+}
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
   const reply = _serviceDecode(readOAServiceReply, frame, 0);
@@ -4177,7 +4816,8 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterModalitiesArguments, _args, 1);
     _serviceDecode(readOARouterModalitiesArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "Modalities", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "Modalities");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "Modalities", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "Modalities");
     const _result = _serviceDecode(readOARouterModalitiesResult, _reply, 1);
     return _result.value;
   }
@@ -4189,7 +4829,8 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterModelsArguments, _args, 1);
     _serviceDecode(readOARouterModelsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "Models", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "Models");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "Models", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "Models");
     const _result = _serviceDecode(readOARouterModelsResult, _reply, 1);
     return _result.value;
   }
@@ -4201,7 +4842,8 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterHostsArguments, _args, 1);
     _serviceDecode(readOARouterHostsArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "Hosts", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "Hosts");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "Hosts", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "Hosts");
     const _result = _serviceDecode(readOARouterHostsResult, _reply, 1);
     return _result.value;
   }
@@ -4213,7 +4855,8 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterPickArguments, _args, 1);
     _serviceDecode(readOARouterPickArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "Pick", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "Pick");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "Pick", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "Pick");
     const _result = _serviceDecode(readOARouterPickResult, _reply, 1);
     return _result.value;
   }
@@ -4225,7 +4868,8 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterOfferArguments, _args, 1);
     _serviceDecode(readOARouterOfferArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "Offer", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "Offer");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "Offer", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "Offer");
     const _result = _serviceDecode(readOARouterOfferResult, _reply, 1);
     return _result.value;
   }
@@ -4239,9 +4883,41 @@ export class RouterClient {
     const _payload = _serviceEncode(writeOARouterObserveOfferArguments, _args, 1);
     _serviceDecode(readOARouterObserveOfferArguments, _payload, 1);
     const _request = _serviceRequest("abstraction.router/router@1", "ObserveOffer", _payload);
-    const _reply = _serviceResponse(await this._transport.exchangeFrame(_request), "abstraction.router/router@1", "ObserveOffer");
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "ObserveOffer", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "ObserveOffer");
     const _result = _serviceDecode(readOARouterObserveOfferResult, _reply, 1);
     return _result.value;
   }
+
+  async observeHosts(after, waitMs) {
+    const _args = newOARouterObserveHostsArguments();
+    _args.after = after;
+    _args.waitMs = waitMs;
+    _serviceCheck("OARouterObserveHostsArguments", _args);
+    const _payload = _serviceEncode(writeOARouterObserveHostsArguments, _args, 1);
+    _serviceDecode(readOARouterObserveHostsArguments, _payload, 1);
+    const _request = _serviceRequest("abstraction.router/router@1", "ObserveHosts", _payload);
+    const _frame = await _serviceExchange(this._transport, _request, "abstraction.router/router@1", "ObserveHosts", _payload);
+    const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "ObserveHosts");
+    const _result = _serviceDecode(readOARouterObserveHostsResult, _reply, 1);
+    return _result.value;
+  }
+
+  observeHostsPages(after, waitMs) {
+    if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
+    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
+    return { [Symbol.asyncIterator]() { return this; },
+      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeHosts(after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
+      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+  }
 }
 export const RouterService = Object.freeze({wireName:"abstraction.router/router@1",Client:RouterClient});
+
+/** The contract identity resolveRouter requests. */
+export const routerContract = "abstraction.router/router@1";
+/** Bind abstraction.router/router@1 through a facade Machine. Read existing model hosts and choose where a caller may ask. */
+export async function resolveRouter(machine, options = {}) {
+  const {guarantees = [], scope = 'any'} = options;
+  const binding = await machine.resolveService(routerContract, {guarantees, scope, waitMs: 30000});
+  return new RouterClient(binding);
+}

@@ -144,7 +144,7 @@ func TestSurveyStartsNoOnDemandProvider(t *testing.T) {
 	// the listener records Accept. Observe the existing description seam too.
 	var surveys atomic.Int32
 	original := describeResidents
-	describeResidents = func(ctx context.Context, transport listen.FrameClient, chat string) ([]string, map[string]int64, error) {
+	describeResidents = func(ctx context.Context, transport listen.FrameClient, chat string) (statedResidency, error) {
 		surveys.Add(1)
 		return original(ctx, transport, chat)
 	}

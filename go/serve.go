@@ -8,19 +8,18 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"time"
 )
 
 const routerUsage = `Usage: openabstractions serve router [options]
 
-Starts a standalone empty router, polled on an interval. The composed OA runtime
+Starts a standalone empty router. The composed OA runtime
 supplies configured/product-declared hosts; this standalone command reads no
 registry or product records and assumes no installed third-party hosts.
 
   --endpoint EP   pipe or socket callers connect to (default: the installed
                   runtime's pipe for this service)
   --window ADDR   retired; serve refuses to start when it is given
-  --survey DUR    how often the hosts are read (default: 2s)
+  --survey DUR    retired; hosts are read on demand
 
 Exit codes: 0 a clean stop, 1 startup failure, 2 usage error.
 `
@@ -54,7 +53,7 @@ func Serve(args []string) error {
 	fs.Usage = func() { _, usageErr = fmt.Fprint(fs.Output(), routerUsage) }
 	endpoint := fs.String("endpoint", DefaultEndpoint(), "pipe or socket callers connect to")
 	window := fs.String("window", "", "retired; serve refuses to start when it is given")
-	every := fs.Duration("survey", 2*time.Second, "how often the hosts are read")
+	fs.Duration("survey", 0, "retired; hosts are read on demand")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return usageErr
@@ -73,9 +72,6 @@ func Serve(args []string) error {
 	}
 	defer s.Close()
 
-	stop := make(chan struct{})
-	go r.Poll(*every, stop)
-	defer close(stop)
 	slog.Info("router", "endpoint", *endpoint, "pid", os.Getpid())
 
 	sig := make(chan os.Signal, 1)

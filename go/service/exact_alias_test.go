@@ -56,7 +56,7 @@ func pickOverIPC(t *testing.T, r *router.Router) *client.Client {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return client.New(endpoint)
+	return client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
 // ROUTE-D3: a request naming an exact quant a server lists is served by that

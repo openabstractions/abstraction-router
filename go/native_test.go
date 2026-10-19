@@ -2,13 +2,93 @@ package router
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 )
+
+func TestNativeTransportSnapshotsCurrentServerProcess(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	endpoint := filepath.Join(root, "provider.sock")
+	program := listen.ServerExpectation{Principal: identity.User{Kind: "posix", UID: 1}, Program: filepath.Join(root, "provider")}
+	first := identity.Process{PID: 1024, StartTime: time.Unix(100, 0)}
+	second := identity.Process{PID: 1025, StartTime: time.Unix(101, 0)}
+	current, present := first, true
+	host, err := NewNative("provider", endpoint, program, []string{"model"}, []string{ProfileChat},
+		WithServerProcess(func() (identity.Process, bool) { return current, present }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(transport listen.FrameClient, want identity.Process) {
+		t.Helper()
+		if transport.Server == nil || transport.Server.Process == nil || *transport.Server.Process != want ||
+			transport.Server.Principal.Kind != program.Principal.Kind || transport.Server.Principal.UID != program.Principal.UID ||
+			transport.Server.Program != program.Program || !transport.Sessions {
+			t.Fatalf("transport expectation %+v, want process %+v", transport.Server, want)
+		}
+	}
+	retained, supported := host.NativeTransport()
+	if !supported {
+		t.Fatal("native transport lost support")
+	}
+	check(retained, first)
+	current = second
+	oldResidents, oldCapabilities := describeResidents, describeCapabilities
+	t.Cleanup(func() { describeResidents, describeCapabilities = oldResidents, oldCapabilities })
+	residentReads, capabilityReads := 0, 0
+	describeResidents = func(_ context.Context, transport listen.FrameClient, _ string) (statedResidency, error) {
+		check(transport, second)
+		residentReads++
+		return statedResidency{}, nil
+	}
+	describeCapabilities = func(_ context.Context, transport listen.FrameClient) map[string]*ModelCapabilities {
+		check(transport, second)
+		capabilityReads++
+		return nil
+	}
+	if _, err := host.resident(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	host.modelCapabilities(ctx, host, []string{"model"})
+	if residentReads != 1 || capabilityReads != 1 {
+		t.Fatalf("resident reads %d, capability reads %d", residentReads, capabilityReads)
+	}
+	check(retained, first)
+	present = false
+	absent, supported := host.NativeTransport()
+	if !supported {
+		t.Fatal("an absent process removed native job support")
+	}
+	check(absent, identity.Process{})
+	if _, err := absent.ExchangeFrameContext(ctx, []byte("fixture")); !errors.Is(err, listen.ErrServerUntrusted) {
+		t.Fatalf("no-child exchange = %v, want refusal by the process expectation", err)
+	}
+	check(retained, first)
+	plain, err := NewNative("plain", endpoint, program, []string{"model"}, []string{ProfileChat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, supported := plain.NativeTransport()
+	if !supported || legacy.Server == nil || legacy.Server.Process != nil {
+		t.Fatalf("ordinary native transport changed: %+v", legacy.Server)
+	}
+	noProcess, err := NewNative("no-process", endpoint, program, []string{"model"}, []string{ProfileVideo}, WithServerProcess(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled, supported := noProcess.NativeTransport()
+	if !supported {
+		t.Fatal("an absent callback removed native job support")
+	}
+	check(disabled, identity.Process{})
+}
 
 func TestNativeRequiresExplicitRoutingAndTrustInputs(t *testing.T) {
 	expect := listen.ServerExpectation{Principal: identity.User{Kind: "posix", UID: 1}, Program: "/provider"}

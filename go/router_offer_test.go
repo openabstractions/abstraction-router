@@ -164,7 +164,7 @@ func TestOfferCases(t *testing.T) {
 			t.Run(c.Name+"/"+request.Profile+"/"+request.Placement, func(t *testing.T) {
 				r, remotes := offerRouter(t, c)
 				req := Request{Op: OpOffer, Profile: request.Profile, Placement: request.Placement, Reserve: request.Reserve}
-				got, _, err := r.OfferContext(context.Background(), req)
+				got, _, err := r.OfferContext(r.CommittedReadContext(context.Background()), req) // the injected snapshot, without a survey of fixture hosts
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -225,7 +225,7 @@ func TestOfferFreshSurveysFirst(t *testing.T) {
 		{Host: "lemonade", Name: "qwen", Servable: true, ContextLength: 40960, EffectiveContextLength: 8192},
 	}}}}, unknownMethod: true}
 	r := New(remoteHost("far", "far.test:443", "", func(context.Context) remoteRouter { return fake }))
-	stale, _, err := r.OfferContext(context.Background(), Request{Op: OpOffer, Placement: PlacementAny})
+	stale, _, err := r.OfferContext(r.CommittedReadContext(context.Background()), Request{Op: OpOffer, Placement: PlacementAny}) // an ordinary Offer now joins a demand survey
 	if err != nil || len(stale) != 0 {
 		t.Fatalf("before any survey: %+v %v", stale, err)
 	}

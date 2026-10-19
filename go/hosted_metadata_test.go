@@ -13,16 +13,42 @@ import (
 // 32768-token default before the listing was read, and a DeepSeek server
 // offered embeddings, speech and images it does not have (R10, 2026-11-08).
 func TestHostedListingReportsContextAndMedia(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
 		w.Write([]byte(`{"object":"list","data":[
 {"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek","context_window":1048576,"max_output_tokens":393216,"input_modalities":["text"],"output_modalities":["text"]},
 {"id":"router-model","object":"model","context_length":200000},
-{"id":"bare-model","object":"model"}]}`))
+{"id":"bare-model"},
+{"id":"audio-only","output_modalities":["audio"]}]}`))
 	}))
 	defer upstream.Close()
-	r := New(NewHosted("cloud", upstream.URL, WireOpenAICompatible, "cloudcred"))
+	host := NewHosted("cloud", upstream.URL+"/v1", WireOpenAICompatible, "cloudcred")
+	host.Profiles = []string{ProfileChat, ProfileEmbed}
+	r := New(host)
 	r.UseCredentials(func(context.Context, string, string, string) (map[string]string, error) { return nil, nil })
 	r.Survey()
+	families, _ := r.Models(false)
+	aliases := map[string][]string{}
+	for _, family := range families {
+		for _, alias := range family.Names {
+			if alias.Host == "cloud" && alias.Servable && alias.Hosted {
+				aliases[alias.Name] = alias.Profiles
+			}
+		}
+	}
+	for name, want := range map[string][]string{
+		"bare-model":      {ProfileChat, ProfileEmbed},
+		"deepseek-v4-pro": {ProfileChat},
+		"audio-only":      {},
+	} {
+		got, listed := aliases[name]
+		if !listed || !slices.Equal(got, want) {
+			t.Errorf("listed profiles for %s: %v (listed %t), want %v", name, got, listed, want)
+		}
+	}
 	contexts := map[string]Offer{}
 	for _, profile := range []string{ProfileChat, ProfileEmbed} {
 		offers, _, err := r.Offer(Request{Op: OpOffer, Profile: profile, Placement: PlacementHosted})

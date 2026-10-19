@@ -20,10 +20,7 @@ walkthrough: obtaining the module, running it, and a worked `Pick` call.
 
 The conventions every OA contract carries are stated once in [CONVENTIONS.md](https://github.com/openabstractions/abstractions/blob/main/idl/CONVENTIONS.md); a rule here that applies one cites its `CONV-` id.
 
-The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD",
-"SHOULD NOT", "RECOMMENDED", "MAY" and "OPTIONAL" in this page are to be
-interpreted as described in RFC 2119 and RFC 8174, when, and only when, they
-appear in all capitals, as shown here.
+Key words follow idl/CONVENTIONS.md.
 
 A rule id such as `ROUTE-D1` is declared once, in bold brackets before its
 title, at the head of the rule it names; tests and refusals cite it the same
@@ -190,6 +187,12 @@ reports no valid effective length, `context` MUST be 0, `context_source`
 `unknown`, and `unknown` MUST name that alias as `<server>/<name>`. `input`
 MUST be `context - reserve`, floored at 0. A profile without a context
 window answers `context_source: none`, `context: 0` and `input: 0`.
+An alias's `output_length` is the output token limit its server's model
+listing states (`max_output_tokens`, `max_completion_tokens`, or
+OpenRouter's `top_provider.max_completion_tokens`), else the limit its
+engine package's `profile` key `output` states (architect ruling 49.10),
+else 0. `output` MUST be the smallest `output_length` across the counted
+aliases that state one, and 0 when none does.
 Families are listed in UTF-8 byte order of `family`. The fold reads the
 latest survey (`fresh` surveys first) and sends nothing to a server on this
 machine; the servers that fix their window at load are a router host-table
@@ -258,40 +261,63 @@ Remote access follows the inventory receiving policy under `remote="see"`.
 
 **[ROUTE-D11] ObserveOffer answers Offer once it changes.** `ObserveOffer`
 MUST answer the offers `Offer` answers for the same request (`ROUTE-D8`) with
-a `cursor`, a digest of those offers. An empty cursor MUST answer at once; a
+a `cursor` carrying the offers' digest, bound to the exact request, runtime and pairing scope. An empty cursor MUST answer at once; a
 `fresh` request surveys before that first reading only. Given a cursor, it
 MUST answer once the offers' digest differs from it, or when `wait_ms` ends
 with the unchanged offers and cursor. `wait_ms` is 0..30 000; another value
 answers `invalid`. A caller's own deadline shortens the wait and leaves one
-second for the reply. What a wait reads MUST be renewed by every survey: the
-runtime's own clock, a declaration change and a fresh call. One reading per
-request and survey MUST serve every waiting caller, so a paired runtime's
-`Offer` is asked once per survey however many callers wait (`ROUTE-S4`).
+second for the reply. What a wait reads MUST be renewed by every survey, whoever starts it (ROUTE-D12).
+A wait given a cursor MUST start no survey. One reading per request and survey
+MUST serve every waiting caller. A wait given a cursor MUST read a paired
+runtime only from its last authenticated, committed `Offer` answer for the
+same request and pairing, MUST NOT ask the paired runtime, and MUST answer
+`unavailable` when no such answer is held (`ROUTE-S4`).
 Refusals follow `ROUTE-E3` and carry an empty cursor. Remote access follows
 `Offer`'s receiving policy under `remote="see"`. The answer's `cache_age_ms`
-MUST be the age of the survey it was read from when the answer is sent, so
-now minus that age names one survey across answers; a wait that ends with no
-new survey answers an age at least as long as the wait.
+MUST be the age of the oldest folded reading when the answer is sent,
+including the paired projection. A wait that ends with no new reading
+answers an age at least as long as the wait.
 
-**[ROUTE-D12] Surveys commit in the order they start, on a cadence per kind
-of host.** Every survey MUST take a start number, and its snapshot MUST
-replace the committed one only when its number is higher: a survey of the
-hosts before a declaration or pairing change that finishes later never
-replaces the survey after it. The runtime's clock, a declaration or pairing
-change, `Survey` and a fresh call MUST share the survey in flight when it
+**[ROUTE-D17] ObserveHosts invalidates Hosts.** `ObserveHosts(after,
+wait_ms)` answers `HostsObservation`: an outcome and a cursor, and no hosts.
+An empty `after` MUST answer `changed` at once with the current cursor. Given
+a cursor, it MUST wait up to `wait_ms` for anything `Hosts` would answer
+differently and answer `changed` with a new cursor, or `unchanged` with the
+same one. Survey commits and declaration and pairing changes wake it, the
+inputs `ObserveOffer` follows. Each routing decision wakes it too, because
+`Hosts` answers the decision audit in `asked`. It MUST never start a survey; `Hosts(fresh)`
+asks for one. It is gated as `Hosts` is, rechecked after every read and wake.
+A cursor of another runtime instance or another caller reads `gap`.
+`wait_ms` is 0..30 000; another value reads `invalid` (architect ruling
+2026-11-27).
+
+**[ROUTE-D12] Surveys commit in the order they start and run only when
+asked (architect ruling 2026-12-04 ROUTE-IDLE).** Every survey MUST take a
+start number, and its snapshot MUST replace the committed one only when its
+number is higher: a survey of the hosts before a declaration or pairing
+change that finishes later never replaces the survey after it. A survey MUST
+start only for a declaration, pairing, registration or engine-state change,
+a stored credential, `Survey`, a fresh call, or a read that finds a host's
+reading past its bound. The router MUST hold no clock: with no caller and no
+change it reads no host. These MUST share the survey in flight when it
 started under the current hosts and reads at least the hosts the caller
-needs, and each survey MUST finish within 30 s. The clock reads a server on
-this machine at every tick (the composed runtime's tick is 60 s). It reads a
-hosted listing that answered, which costs the provider a request and the
-account a credential audit entry, at most every 15 minutes. It reads a paired
-runtime at every tick while it answers. After a hosted listing or a paired
-runtime fails, the clock backs off, up to 15 minutes, until it answers or the
-hosts change, and `Offer` does not ask a paired runtime it is backing off
-from. Storing a host's credential is a host change for that host: it MUST be
-read at once, and a survey that read it before records nothing and is joined
-no more. A host the clock does not read keeps its last reading, which can
-predate the survey's `cache_age_ms`. A fresh call and a
-declaration or pairing change read every host at once.
+needs, and each survey MUST finish within 30 s. A reading's bound is 60 s for
+a server on this machine and for a paired runtime that answers, and 15
+minutes for a hosted listing that answered, which costs the provider a
+request and the account a credential audit entry. After a hosted listing or
+a paired runtime fails, its bound is 2, 4, 8, then 15 minutes until it
+answers or the hosts change, and `Offer` does not ask a paired runtime it is
+backing off from. `Offer`, `Models`, `Residency`, `Hosts`, `Route`, `Pick`
+and the first reading of `ObserveOffer` MUST read every host past its bound
+before answering, waiting at most the caller's deadline less 1 s and the
+survey's 30 s. A host that has not answered by then keeps its last reading,
+and the answer carries that reading's age in `cache_age_ms`. A `Route` or
+`Pick` naming a model no committed reading lists MUST read every server on
+this machine and every paired runtime not backing off once per request,
+whatever their bound, before answering `not_here` or `no_host`. Storing a
+host's credential is a host change for that host: it MUST be read at once,
+and a survey that read it before records nothing and is joined no more. A
+fresh call and a declaration or pairing change read every host at once.
 
 **[ROUTE-D14] A native server states its own residency.** A native
 server's residency MUST be read from the display capabilities `resident`
@@ -302,24 +328,71 @@ ignore every other stated name. A native server that states no `resident`
 fact reads as unreported, and none of its names is resident. A stated
 `resident.<n>.context` is the context that resident was loaded with, and
 MUST be that name's effective context, outranking the context the
-runtime's plan reports for the name (ROUTE-D8).
+runtime's plan reports for the name (ROUTE-D8). The stated
+`resident.<n>.cards` (`card:<n>` names joined by commas),
+`resident.<n>.bytes`, `resident.<n>.last_used`, `resident.<n>.unload_at`
+(RFC 3339), `resident.<n>.loaded_by` and `resident.<n>.load_reason` are that
+resident's `HostState.residents` entry.
+
+**[ROUTE-D18] A provider states each engine's binding (architect ruling
+2026-11-28 B, amendment).** A provider's endpoint description states, on
+every service it serves, `engine.<id>.binding` (the binding kind's wire
+word) and `engine.<id>.binding_reason` for each engine it launches, `<id>`
+the engine's `EngineFact` id. A key above 64 bytes or a value above 256
+bytes is left out. The engine facts enter a service's capability map first,
+and residency and model capabilities fill the rest of its 32 entries. The
+runtime sets `Engine.binding` and `Engine.binding_reason` from them on the
+declared engine with that id. They are display facts and grant nothing.
+
+**[ROUTE-D16] A host's residents carry what its host reports (architect
+ruling 2026-11-24, 26).** `HostState.residents` holds one `ResidentModel` per
+model in `resident` whose host reports facts for it. `cards` uses
+abstraction.resource's `card:<n>` names, one per card the model occupies.
+`unload_at` is when the host unloads the model if nothing uses it:
+`last_used` plus the holder's idle time for OA's model host, and Ollama's
+`expires_at` for an Ollama host; it is omitted for a pinned model. Each host
+adapter fills what its host reports and omits the rest. `loaded_by` is `oa`
+when OA loaded the model and lent it to the engine, and `engine` when the
+engine read the model file, with `load_reason` the one-line reason (ruling
+BB section 5). The entries are display data: abstraction.resource/table@1
+stays the authority for holds and accounting. `openabstractions models ps`
+prints them.
 
 The supervisor of an on-demand provider supplies its current readiness through
 the Go constructor option `WithSurveyReady`. While that provider is idle, a
 passive survey lists the declaration and skips endpoint metadata. The declared
 models remain routable and the existing request admission owns activation.
 
+A Windows supervisor supplies the exact process it started through
+`WithServerProcess`. Each native transport, residency survey and capability
+read MUST pin the process instance the supervisor currently owns. With no
+owned process, the transport MUST refuse before connecting and MUST still
+report native transport support. An operation keeps its captured transport
+for its lifetime. A new process does not inherit that transport.
+
 **[ROUTE-D15] Each alias states its own capabilities (architect ruling
 2026-11-12).** `Alias.capabilities` names what one alias on its server
 takes and gives: input and output modalities (`text`, `image`, `audio`,
-`video`), `tools`, `structured_output`, its `reasoning` controls (the
+`video`), `tools`, `structured_output`, the tool features `tools_strict`,
+`tools_required` and `tools_parallel` (architect ruling 2026-11-22 review,
+ruling 4: a strict tool's arguments held to its schema, a `required` or
+named tool choice honoured, parallel tool calls taken), its `reasoning` controls (the
 efforts it answers to, approximated ones included, whether it takes a
-budget, and its default effort) and the `chat@3` extension names it takes.
+budget, and its default effort), the `chat@3` extension names it takes and,
+for a speech alias, its `voices` (architect ruling 2026-11-22,
+SPEECH-VOICE-DISCOVERY): each voice's `id`, which `speech@1`
+`SpeechRequest.voice` takes, its display `name` and its BCP 47 `languages`.
 Each fact comes from the first source that states it: the server's own
 declaration or the hosted catalogue's entry for the model, then the facts
 the server reports (a native server states them on its
-`abstraction.inference/chat@3` description as `model.<n>` and
-`model.<n>.capabilities`), then the hosted server's model listing. A fact
+`abstraction.inference/chat@3` description as `model.<n>`,
+`model.<n>.capabilities` and, for voices, `model.<n>.voices.<k>`), then
+the hosted server's model listing. A listing's supported parameters state
+`tools_required` from `tool_choice` and `tools_parallel` from
+`parallel_tool_calls`. Voices that do not fit the description's
+32 entries are left out and the model's other facts stay stated. The
+Lemonade provider states kokoro-v1's voices: exactly the voices its speaker
+admits (INF-KO3). A fact
 no source states is absent and never guessed. Two servers of one family
 carry two aliases with their own capabilities, never a merged value.
 Context stays in `context_length` and `effective_context_length`.
@@ -415,6 +488,14 @@ runtime's names, states and credential names are its own; it applies its
 own credential to the requests it performs on this runtime's behalf, and
 this router MUST NOT carry or apply it.
 
+A paired runtime's `Offer` is
+asked only by a read this runtime's caller makes (`ROUTE-D12`). Its
+authenticated answer is kept per request and pairing for `ObserveOffer`
+waits (`ROUTE-D11`) and is dropped when the pairing changes or this runtime
+restarts. Route and Pick read the paired runtime's Models and Hosts under
+ROUTE-D12. Neither operation commits an Offer projection (architect
+confirmation OA5693).
+
 The receiving runtime MUST decide `abstraction.router/inventory.read` for
 Models, Hosts, Offer and ObserveOffer before reading. It MUST decide
 `abstraction.router/route` for Pick before routing. Its native Rights enforcer relays the canonical pinned-key
@@ -429,10 +510,11 @@ failure, distinct from rights refusal and unknown-method failure. Held by:
 
 A remote runtime's aliases MUST carry the `context_length` and
 `effective_context_length` its own `Models` reports, the smallest bound
-across its aliases of one name. Its families MUST be offered by asking the
-remote's own `router@1` `Offer` with the same profile, reserve and fresh
-flag and `placement: any`; each remote offer folds into the local family of
-the same name by the minimum of `context`, the union of `names`, its
+across its aliases of one name, and the smallest `output_length` they
+state. Its families MUST be offered by asking the remote's own `router@1`
+`Offer` with the same profile, reserve and fresh flag and `placement: any`;
+each remote offer folds into the local family of the same name by the
+minimum of `context` and of a stated `output`, the union of `names`, its
 `servers` prefixed `<remote-name>/` at the remote's place in the server
 order, and its `unknown` entries prefixed `<remote-name>/`. A remote that
 answers `unknown_method` is older than this rule; its `Models` aliases are
@@ -530,10 +612,12 @@ remain protocol refusals under `ROUTE-A1` and `ROUTE-E2`.
 | a fresh call's wait for its survey | the call's deadline less 1 s kept for the reply | ROUTE-E2, ROUTE-E3 |
 | one fresh survey shared by concurrent fresh calls | 30 s, cancelled when its last waiting call ends | ROUTE-E2, ROUTE-E3 |
 | one `ObserveOffer` wait | 0..30 000 ms, less 1 s of a shorter caller deadline | ROUTE-D11 |
-| a paired runtime's `Offer` for waiting `ObserveOffer` callers | once per request and survey | ROUTE-D11, ROUTE-S4 |
-| one survey, the clock's included | 30 s | ROUTE-D12 |
-| the clock's read of a hosted listing | at most every 15 minutes | ROUTE-D12 |
-| the clock's wait after a hosted listing or a paired runtime fails | 2, 4, 8, then 15 minutes | ROUTE-D12 |
+| paired `Offer` requests started by a cursor wait | zero | ROUTE-D11, ROUTE-S4 |
+| one survey | 30 s | ROUTE-D12 |
+| a reading of a server on this machine or a paired runtime that answers | 60 s | ROUTE-D12 |
+| a reading of a hosted listing that answered | 15 minutes | ROUTE-D12 |
+| a reading after a hosted listing or a paired runtime fails | 2, 4, 8, then 15 minutes | ROUTE-D12 |
+| a read's wait for hosts past their bound | the caller's deadline less 1 s, at most 30 s | ROUTE-D12 |
 
 ## Divergences
 
@@ -548,7 +632,7 @@ checked by `scripts.provider_kit_test`.
 Publication authority: annotated
 `published/abstraction-router/3e08b5f32a8f38d620cbde66c58caac7209f9011`
 maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
-`go/hosts.go:208` and `go/unload.go:28,40` supply these defaults and wrapper.
+`go/hosts.go:208` and `go/unload.go@4b7f684db7:28,40` supply these defaults and wrapper.
 
 - ROUTE-N2 matches a server's completed alias to a store's name exactly,
   never by a tail after a slash. Docker and Ollama, the platforms this
@@ -588,6 +672,5 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
   (`conformance/clients/rust_capabilities`) clients have Windows proofs
   only. The Python router client is generated and unproven.
 - All-platform validation is not established.
-- This repository carries no published release tag.
 - The framed Go and C++ clients generated over Thrift are a development
   surface; they carry no cross-language conformance run of their own yet.

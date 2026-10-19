@@ -110,8 +110,10 @@ func TestReadonlyPickRetainsAuditWithoutDomainActuation(t *testing.T) {
 		t.Fatal("read changed routing answer")
 	}
 	after, afterAt := r.Models(false)
-	if !reflect.DeepEqual(models, after) || !at.Equal(afterAt) || !reflect.DeepEqual(hostsBefore, *host) || len(r.Hosts()) != 1 || r.Hosts()[0] != host {
-		t.Fatal("Pick changed provider registration, credential, model inventory or snapshot")
+	// A Pick naming a model no reading lists reads every server on this
+	// machine once (CONTRACT.md ROUTE-D12), which publishes a newer reading.
+	if !reflect.DeepEqual(models, after) || afterAt.Before(at) || !reflect.DeepEqual(hostsBefore, *host) || len(r.Hosts()) != 1 || r.Hosts()[0] != host {
+		t.Fatal("Pick changed provider registration, credential or model inventory")
 	}
 	if !reflect.DeepEqual(actions, []string{ActionRoute + " " + ResourceRoutes, ActionRoute + " " + ResourceRoutes}) {
 		t.Fatal(actions)
@@ -179,14 +181,14 @@ func TestRemoteRightsUsesNativeDecideForEnforcer(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	policy := RemoteRights(owner.Uid, rightsclient.New(endpoint))
+	policy := RemoteRights(owner.Uid, rightsclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}))
 	if err := policy(context.Background(), caller, ActionInventory, ResourceInventory); err != nil {
 		t.Fatal(err)
 	}
 	if err := policy(context.Background(), caller, ActionRoute, ResourceRoutes); err == nil {
 		t.Fatal("native enforcer bypassed")
 	}
-	if err := RemoteRights("foreign-account", rightsclient.New(endpoint))(context.Background(), caller, ActionInventory, ResourceInventory); err == nil {
+	if err := RemoteRights("foreign-account", rightsclient.NewWithTransport(listen.FrameClient{Endpoint: endpoint}))(context.Background(), caller, ActionInventory, ResourceInventory); err == nil {
 		t.Fatal("receiving account bypassed")
 	}
 	if enforcerCalls.Load() != 2 {

@@ -203,7 +203,7 @@ const observeCallBudget = 10 * time.Second
 // later operation never inherits a read right by default.
 func opRight(op string) (action, resource string, known bool) {
 	switch op {
-	case router.OpModels, router.OpResidency, router.OpOffer, router.OpObserveOffer, router.OpModalities:
+	case router.OpModels, router.OpResidency, router.OpObserveHosts, router.OpOffer, router.OpObserveOffer, router.OpModalities:
 		return ActionInventory, ResourceInventory, true
 	case router.OpRoute:
 		return ActionRoute, ResourceRoutes, true
@@ -267,6 +267,9 @@ func (r *receiver) answer(request router.Request) (router.Response, error) {
 		if request.Op == router.OpModalities {
 			return router.Response{}, modalityDecisionError(err)
 		}
+		if request.Op == router.OpObserveHosts {
+			return router.Response{}, hostsDecisionError(err)
+		}
 		if offerOp(request.Op) {
 			var refusal *wire.ServiceError
 			if errors.As(err, &refusal) {
@@ -280,8 +283,15 @@ func (r *receiver) answer(request router.Request) (router.Response, error) {
 		}
 		return router.Response{}, err
 	}
+	if request.Op == router.OpObserveHosts {
+		return r.observeHosts(request)
+	}
 	// Caller is created by ReceiveFramed after checking router.Bound, never decoded.
 	ctx, cancel := r.callContext()
+	if r.ctx != nil && (request.Op == router.OpOffer || !request.Fresh && (request.Op == router.OpModels || request.Op == router.OpResidency || request.Op == router.OpRoute)) {
+		cancel()
+		ctx, cancel = r.ctx, func() {}
+	}
 	if request.Op == router.OpObserveOffer && r.serve != nil {
 		cancel()
 		ctx, cancel = context.WithTimeout(r.serve, request.Wait+observeCallBudget)
@@ -290,24 +300,41 @@ func (r *receiver) answer(request router.Request) (router.Response, error) {
 	if request.Op == router.OpModalities && ctx.Err() != nil {
 		return router.Response{}, &modalityRefusal{wire.ModalityOutcomeUnavailable}
 	}
-	out := r.provider.AnswerContext(ctx, request, r.call.Caller)
-	if request.Op == router.OpResidency && r.hostListing != nil {
-		peer, err := r.call.Peer()
-		if err != nil {
-			return router.Response{}, &wire.ServiceError{Code: router.CodeCallerRefused, Message: "caller identity could not be rechecked"}
-		}
-		out.Hosts, err = r.hostListing(ctx, peer, out.Hosts)
-		if err != nil {
-			return router.Response{}, &wire.ServiceError{Code: CodeUnavailable, Message: "host listing unavailable"}
-		}
-		if err := r.call.Recheck(); err != nil {
-			return router.Response{}, &wire.ServiceError{Code: router.CodeCallerRefused, Message: "caller binding no longer valid"}
+	// The peer names a boxed caller as its box for cursor scope and attribution.
+	caller, err := r.call.Peer()
+	if err != nil {
+		return router.Response{}, &wire.ServiceError{Code: router.CodeCallerRefused, Message: "caller identity could not be rechecked"}
+	}
+	out := r.provider.AnswerPeerContext(ctx, request, r.call.Caller, caller)
+	if request.Op == router.OpResidency {
+		if out, err = r.listHosts(ctx, out); err != nil {
+			return router.Response{}, err
 		}
 	}
 	if offerOp(request.Op) {
 		return out, providerOfferResponseError(out)
 	}
 	return out, providerResponseError(out)
+}
+
+// listHosts narrows a Hosts answer to the hosts the caller may list
+// (EnableHostListing) and rechecks the caller's binding after it.
+func (r *receiver) listHosts(ctx context.Context, out router.Response) (router.Response, error) {
+	if r.hostListing == nil {
+		return out, nil
+	}
+	peer, err := r.call.Peer()
+	if err != nil {
+		return router.Response{}, &wire.ServiceError{Code: router.CodeCallerRefused, Message: "caller identity could not be rechecked"}
+	}
+	out.Hosts, err = r.hostListing(ctx, peer, out.Hosts)
+	if err != nil {
+		return router.Response{}, &wire.ServiceError{Code: CodeUnavailable, Message: "host listing unavailable"}
+	}
+	if err := r.call.Recheck(); err != nil {
+		return router.Response{}, &wire.ServiceError{Code: router.CodeCallerRefused, Message: "caller binding no longer valid"}
+	}
+	return out, nil
 }
 
 func providerOfferResponseError(out router.Response) error {
@@ -354,7 +381,8 @@ func toWireAlias(a router.Alias) wire.Alias {
 // each of its Components through toWireComponent. convert_test.go's
 // reflection parity test covers it the same way as toWireAlias.
 func toWireFamily(f router.Family) wire.Family {
-	out := wire.Family{Family: f.Family, HeldIn: f.HeldIn, FamilySource: f.FamilySource, Title: f.Title, Objects: f.Objects}
+	out := wire.Family{Family: f.Family, HeldIn: f.HeldIn, FamilySource: f.FamilySource,
+		Title: f.Title, Objects: f.Objects, Offered: f.Offered}
 	for _, a := range f.Names {
 		out.Names = append(out.Names, toWireAlias(a))
 	}
@@ -382,7 +410,24 @@ func toWireHostState(h router.HostState) wire.HostState {
 		state.AvailabilityCause = &cause
 	}
 	state.Engines = h.Engines
+	for _, m := range h.Residents {
+		state.Residents = append(state.Residents, toWireResidentModel(m))
+	}
 	return state
+}
+
+// toWireResidentModel carries router.ResidentModel onto the generated
+// wire.ResidentModel; LastUsed and UnloadAt format as timestamps and a zero
+// time stays omitted.
+func toWireResidentModel(m router.ResidentModel) wire.ResidentModel {
+	out := wire.ResidentModel{Model: m.Model, Cards: m.Cards, Bytes: m.Bytes, LoadedBy: m.LoadedBy, LoadReason: m.LoadReason}
+	if !m.LastUsed.IsZero() {
+		out.LastUsed = wire.FormatTimestamp(m.LastUsed)
+	}
+	if !m.UnloadAt.IsZero() {
+		out.UnloadAt = wire.FormatTimestamp(m.UnloadAt)
+	}
+	return out
 }
 
 // askTimeLayout is the layout toWireAsk formats router.Ask's At into; it is
@@ -421,13 +466,19 @@ func (answer answerFunc) Models(fresh bool) (wire.ModelsSnapshot, error) {
 	for _, f := range out.Models {
 		value.Models = append(value.Models, toWireFamily(f))
 	}
-	return fitReply("Models", value)
+	return fitModelsReply(value)
 }
 func (answer answerFunc) Hosts(fresh bool) (wire.HostsSnapshot, error) {
 	out, err := answer(router.Request{Op: router.OpResidency, Fresh: fresh})
 	if err != nil {
 		return wire.HostsSnapshot{}, err
 	}
+	return fitReply("Hosts", hostsSnapshot(out))
+}
+
+// hostsSnapshot is the Hosts answer of one residency response, before
+// fitReply.
+func hostsSnapshot(out router.Response) wire.HostsSnapshot {
 	value := wire.HostsSnapshot{Observation: observation(out), Doubled: out.Doubled}
 	for _, h := range out.Hosts {
 		value.Hosts = append(value.Hosts, toWireHostState(h))
@@ -435,7 +486,7 @@ func (answer answerFunc) Hosts(fresh bool) (wire.HostsSnapshot, error) {
 	for _, a := range out.Asked {
 		value.Asked = append(value.Asked, toWireAsk(a))
 	}
-	return fitReply("Hosts", value)
+	return value
 }
 
 // fromWirePickRequest is the one place that carries wire.PickRequest's
@@ -480,7 +531,7 @@ func fromWireOfferRequest(o wire.OfferRequest) router.Request {
 // toWireOffer is the one place that carries router.Offer's fields onto the
 // generated wire.Offer. convert_test.go's reflection parity test covers it.
 func toWireOffer(o router.Offer) wire.Offer {
-	return wire.Offer{Family: o.Family, Names: o.Names, Servers: o.Servers, Context: o.Context, ContextSource: wire.ContextSource(o.ContextSource), Input: o.Input, Unknown: o.Unknown, Title: o.Title}
+	return wire.Offer{Family: o.Family, Names: o.Names, Servers: o.Servers, Context: o.Context, ContextSource: wire.ContextSource(o.ContextSource), Input: o.Input, Unknown: o.Unknown, Title: o.Title, Output: o.Output}
 }
 
 func (answer answerFunc) Offer(request wire.OfferRequest) (wire.OfferSnapshot, error) {

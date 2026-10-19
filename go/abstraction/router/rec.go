@@ -6,6 +6,10 @@ import "time"
 
 import "runtime/debug"
 
+import "log/slog"
+
+import "context"
+
 type Raw = string
 
 func escByte(out []byte, c byte) []byte {
@@ -662,6 +666,128 @@ func (v ModalityOutcome) IsKnown() bool { return v.Known() }
 
 // Known reports whether v is a member of ModalityOutcome.
 func (v ModalityOutcome) Known() bool {
+	_, ok := v.WireName()
+	return ok
+}
+
+// HostsObservationOutcome is a closed vocabulary. Its numeric values are private implementation
+// tags; String and ParseHostsObservationOutcome preserve the exact wire words.
+type HostsObservationOutcome uint32
+
+const (
+	HostsObservationOutcomeChanged     HostsObservationOutcome = 1
+	HostsObservationOutcomeUnchanged   HostsObservationOutcome = 2
+	HostsObservationOutcomeGap         HostsObservationOutcome = 3
+	HostsObservationOutcomeForbidden   HostsObservationOutcome = 4
+	HostsObservationOutcomeUnavailable HostsObservationOutcome = 5
+	HostsObservationOutcomeInvalid     HostsObservationOutcome = 6
+)
+
+// String returns v's exact wire word, or the empty string for an invalid value.
+func (v HostsObservationOutcome) String() string {
+	word, _ := v.WireName()
+	return word
+}
+
+// WireName returns v's exact wire word and whether v names a member.
+func (v HostsObservationOutcome) WireName() (string, bool) {
+	switch v {
+	case HostsObservationOutcomeChanged:
+		return "changed", true
+	case HostsObservationOutcomeUnchanged:
+		return "unchanged", true
+	case HostsObservationOutcomeGap:
+		return "gap", true
+	case HostsObservationOutcomeForbidden:
+		return "forbidden", true
+	case HostsObservationOutcomeUnavailable:
+		return "unavailable", true
+	case HostsObservationOutcomeInvalid:
+		return "invalid", true
+	}
+	return "", false
+}
+
+// ParseHostsObservationOutcome returns the member named by an exact wire word.
+func ParseHostsObservationOutcome(word string) (HostsObservationOutcome, bool) {
+	switch word {
+	case "changed":
+		return HostsObservationOutcomeChanged, true
+	case "unchanged":
+		return HostsObservationOutcomeUnchanged, true
+	case "gap":
+		return HostsObservationOutcomeGap, true
+	case "forbidden":
+		return HostsObservationOutcomeForbidden, true
+	case "unavailable":
+		return HostsObservationOutcomeUnavailable, true
+	case "invalid":
+		return HostsObservationOutcomeInvalid, true
+	}
+	return HostsObservationOutcome(0), false
+}
+
+// MarshalText preserves the member's exact wire word for standard text users,
+// including JSON object keys. Invalid and zero values are refused.
+func (v HostsObservationOutcome) MarshalText() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return []byte(word), nil
+}
+
+// UnmarshalText accepts an exact wire word and refuses unknown text.
+func (v *HostsObservationOutcome) UnmarshalText(text []byte) error {
+	word, ok := ParseHostsObservationOutcome(string(text))
+	if !ok {
+		return &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	*v = word
+	return nil
+}
+
+// MarshalJSON keeps closed vocabularies as JSON strings rather than their
+// private numeric implementation tags.
+func (v HostsObservationOutcome) MarshalJSON() ([]byte, error) {
+	word, ok := v.WireName()
+	if !ok {
+		return nil, &Refusal{Word: "bad_enum", Offset: 0}
+	}
+	return esc(nil, word), nil
+}
+
+// UnmarshalJSON accepts only an exact JSON string member. Numbers, null and
+// unknown strings are refused by the same codec rules as generated records.
+func (v *HostsObservationOutcome) UnmarshalJSON(data []byte) error {
+	r := reader{buf: data}
+	r.ws()
+	word, err := r.str()
+	if err != nil {
+		return err
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		return r.refuse("trailing_bytes")
+	}
+	parsed, ok := ParseHostsObservationOutcome(word)
+	if !ok {
+		return r.refuse("bad_enum")
+	}
+	*v = parsed
+	return nil
+}
+
+// HostsObservationOutcomeValues returns every member of HostsObservationOutcome in declaration order, in a new slice.
+func HostsObservationOutcomeValues() []HostsObservationOutcome {
+	return []HostsObservationOutcome{HostsObservationOutcomeChanged, HostsObservationOutcomeUnchanged, HostsObservationOutcomeGap, HostsObservationOutcomeForbidden, HostsObservationOutcomeUnavailable, HostsObservationOutcomeInvalid}
+}
+
+// IsKnown reports whether v is a declared member of HostsObservationOutcome.
+func (v HostsObservationOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of HostsObservationOutcome.
+func (v HostsObservationOutcome) Known() bool {
 	_, ok := v.WireName()
 	return ok
 }
@@ -1332,13 +1458,27 @@ type ReasoningSupport struct {
 	DefaultEffort *ReasoningEffort
 }
 
+// One voice a speech alias speaks. id is what abstraction.inference/speech@1
+// SpeechRequest voice takes for this alias. name is its display name, empty
+// when the provider states none. languages are the BCP 47 tags it speaks, in
+// the provider's order; empty when unstated. Display data; it grants nothing.
+type Voice struct {
+	ID        string
+	Name      string
+	Languages []string
+}
+
 // What one alias on its host takes and gives: input and output modalities
 // (text, image, audio, video), tool calls, structured output, its reasoning
-// controls and the chat@3 extension names it supports. Sources in order: the
-// catalogue entry for the model, then the engine's own facts (a loaded vision
-// projector, the chat template's tool section), then the hosted provider's
-// model listing. A fact no source states is absent, never guessed. Display
-// data; it grants nothing.
+// controls, the chat@3 extension names it supports and, for a speech alias, the
+// voices it speaks. tools_strict is true when it holds a tool's arguments to
+// that tool's schema for a strict tool, tools_required when it honours a
+// required or named tool choice, and tools_parallel when it takes parallel tool
+// calls; abstraction.inference/chat@3 passes each of these to a model that
+// states it and refuses it otherwise. Sources in order: the catalogue entry for
+// the model, then the engine's own facts (a loaded vision projector, the chat
+// template's tool section), then the hosted provider's model listing. A fact no
+// source states is absent, never guessed. Display data; it grants nothing.
 type ModelCapabilities struct {
 	Input            []string
 	Output           []string
@@ -1346,6 +1486,10 @@ type ModelCapabilities struct {
 	StructuredOutput *bool
 	Reasoning        *ReasoningSupport
 	Extensions       []string
+	Voices           []Voice
+	ToolsStrict      *bool
+	ToolsRequired    *bool
+	ToolsParallel    *bool
 }
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
@@ -1363,6 +1507,9 @@ type ModelCapabilities struct {
 // limit the host currently reports: the loaded value when the model is
 // resident, otherwise its configured value when the host reports one; zero when
 // unknown. A nonpositive or contradictory effective value is omitted.
+// output_length is the output token limit the host's model listing or the
+// engine package's profile key output states for this alias, the listing first;
+// zero when neither states one.
 type Alias struct {
 	Host                   string
 	Name                   string
@@ -1374,6 +1521,7 @@ type Alias struct {
 	ContextLength          int64
 	EffectiveContextLength int64
 	Capabilities           *ModelCapabilities
+	OutputLength           int64
 }
 
 // One [role-bearing
@@ -1393,12 +1541,18 @@ type Component struct {
 // The provider's selected program loading weights (vocabulary D12), identified
 // within its host and registration generation. Version is omitted when
 // unreported. Source is display provenance, never an executable path or
-// authority claim.
+// authority claim. binding is the engine's binding kind by its wire word and
+// binding_reason its recorded reason, projected from the provider's endpoint
+// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
+// the engine's Technical details; both are omitted when the provider declared
+// none.
 type Engine struct {
-	ID      string
-	Name    string
-	Version string
-	Source  string
+	ID            string
+	Name          string
+	Version       string
+	Source        string
+	Binding       string
+	BindingReason string
 }
 
 // An explicit configured content-object-to-engine association from the accepted
@@ -1450,7 +1604,8 @@ type ModelObject struct {
 // for either way; components exists to say the family answers for a part, not a
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
-// never asked for.
+// never asked for. offered carries engine associations from kept registry model
+// offers for models the PC lacks, each with source offer.
 type Family struct {
 	Family       string
 	Names        []Alias
@@ -1459,6 +1614,7 @@ type Family struct {
 	Components   []Component
 	Title        string
 	Objects      []ModelObject
+	Offered      []ModelEngine
 }
 
 type ModelsSnapshot struct {
@@ -1466,21 +1622,45 @@ type ModelsSnapshot struct {
 	Models      []Family
 }
 
-// domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-// itself, and each host that runtime reports, named <remote>/<host>, with
-// domain <remote>. The remote runtime's names, states and credential names are
-// its own; its credentials stay on it. profiles are what the host serves: those
-// its registration declares, or its wire's default (every seeded profile for a
-// host on this machine and openai-compatible, chat for another wire).
-// declared_by names what registered the host: operator for a person's
-// configuration, the product's name (ollama, lmstudio, docker-model-runner,
-// foundry-local) for a host that product's own record declared, or default for
-// a built-in address; it is omitted when unknown. A hosted host is a provider
-// endpoint reached over the network by its wire kind, one of wire_kinds or
-// <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-// service applies to its listing and requests; the snapshot carries the name
-// and never a header value. A listing the applier refuses reads up false with
-// why credential:<outcome>:<name>. A host on this machine omits all three.
+// One model a host holds loaded now, as its host reports it. model is a name in
+// the host's resident list. cards are the abstraction.resource/table@1
+// resources the model occupies, card:<n>, one per card. bytes is the memory the
+// host reports the model holds. last_used is when a request last used it.
+// unload_at is when the host unloads it if nothing uses it: last_used plus the
+// holder's idle time for OA's model host, and the host's own expiry for any
+// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+// the model and lent it to the engine, and engine when the engine read the
+// model file itself; load_reason is then the one-line reason the loan was not
+// made. Each host adapter fills what its host reports and omits the rest.
+// Display data; abstraction.resource/table@1 stays the authority for holds and
+// accounting.
+type ResidentModel struct {
+	Model      string
+	Cards      []string
+	Bytes      int64
+	LastUsed   string
+	UnloadAt   string
+	LoadedBy   string
+	LoadReason string
+}
+
+// residents details each resident model its host reports facts for: its cards,
+// size, last use and unload time. domain names the remote runtime a host
+// belongs to: an oa-remote@1 host lists itself, and each host that runtime
+// reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+// names, states and credential names are its own; its credentials stay on it.
+// profiles are what the host serves: those its registration declares, or its
+// wire's default (every seeded profile for a host on this machine and
+// openai-compatible, chat for another wire). declared_by names what registered
+// the host: operator for a person's configuration, the product's name (ollama,
+// lmstudio, docker-model-runner, foundry-local) for a host that product's own
+// record declared, or default for a built-in address; it is omitted when
+// unknown. A hosted host is a provider endpoint reached over the network by its
+// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+// abstraction.credentials entry the service applies to its listing and
+// requests; the snapshot carries the name and never a header value. A listing
+// the applier refuses reads up false with why credential:<outcome>:<name>. A
+// host on this machine omits all three.
 type HostState struct {
 	Host              string
 	Base              string
@@ -1497,6 +1677,7 @@ type HostState struct {
 	Domain            string
 	AvailabilityCause *AvailabilityCause
 	Engines           []Engine
+	Residents         []ResidentModel
 }
 
 type Ask struct {
@@ -1556,7 +1737,8 @@ type OfferRequest struct {
 // profile without a context window. input is context minus the request's
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
-// the family's display name as in Family.
+// the family's display name as in Family. output is the smallest output_length
+// across the counted aliases that state one, 0 when none does.
 type Offer struct {
 	Family        string
 	Names         []string
@@ -1566,6 +1748,7 @@ type Offer struct {
 	Input         int64
 	Unknown       []string
 	Title         string
+	Output        int64
 }
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -1599,6 +1782,16 @@ type ModalityPage struct {
 	Modalities []string
 	Next       string
 	Complete   bool
+}
+
+// Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+// the next cursor; an empty after answers changed at once with the current
+// cursor. Gap carries the supplied cursor; restart with an empty after.
+// Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+// the caller reads Hosts again.
+type HostsObservation struct {
+	Outcome HostsObservationOutcome
+	Next    string
 }
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -1703,11 +1896,17 @@ type oaRouterObserveOfferArguments struct {
 	WaitMs  int64
 }
 
+type oaRouterObserveHostsArguments struct {
+	After  string
+	WaitMs int64
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
 	Method    string
 	Arguments Raw
+	TimeoutMs *int64
 }
 
 type oaServiceReply struct {
@@ -1745,6 +1944,10 @@ type oaRouterOfferResult struct {
 
 type oaRouterObserveOfferResult struct {
 	Value OfferObservation
+}
+
+type oaRouterObserveHostsResult struct {
+	Value HostsObservation
 }
 
 func encHostAllowance(out []byte, v *HostAllowance, depth int) []byte {
@@ -1874,6 +2077,48 @@ func encReasoningSupport(out []byte, v *ReasoningSupport, depth int) []byte {
 	return append(out, '}')
 }
 
+func encVoice(out []byte, v *Voice, depth int) []byte {
+	if n := len(v.ID); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Name); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Languages); n > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.Languages {
+		if n := len(oaElement); n < 1 || n > 35 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "id")
+	out = append(out, ':', ' ')
+	out = esc(out, v.ID)
+	if v.Name != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "name")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Name)
+	}
+	if len(v.Languages) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "languages")
+		out = append(out, ':', ' ')
+		out = strs(out, v.Languages, depth+1)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encModelCapabilities(out []byte, v *ModelCapabilities, depth int) []byte {
 	if n := len(v.Input); n > 16 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
@@ -1892,6 +2137,9 @@ func encModelCapabilities(out []byte, v *ModelCapabilities, depth int) []byte {
 		}
 	}
 	if n := len(v.Extensions); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Voices); n > 256 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
 	out = append(out, '{')
@@ -1967,6 +2215,62 @@ func encModelCapabilities(out []byte, v *ModelCapabilities, depth int) []byte {
 		out = append(out, ':', ' ')
 		out = strs(out, v.Extensions, depth+1)
 	}
+	if len(v.Voices) != 0 {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "voices")
+		out = append(out, ':', ' ')
+		out = encList(out, v.Voices, depth+1, encVoice)
+	}
+	if v.ToolsStrict != nil {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "tools_strict")
+		out = append(out, ':', ' ')
+		if *v.ToolsStrict {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
+	if v.ToolsRequired != nil {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "tools_required")
+		out = append(out, ':', ' ')
+		if *v.ToolsRequired {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
+	if v.ToolsParallel != nil {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "tools_parallel")
+		out = append(out, ':', ' ')
+		if *v.ToolsParallel {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
+	}
 	if !first {
 		out = append(out, '\n')
 		out = pad(out, depth)
@@ -1975,6 +2279,9 @@ func encModelCapabilities(out []byte, v *ModelCapabilities, depth int) []byte {
 }
 
 func encAlias(out []byte, v *Alias, depth int) []byte {
+	if v.OutputLength < 0 || v.OutputLength > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
 	out = append(out, '{')
 	out = append(out, '\n')
 	out = pad(out, depth+1)
@@ -2059,6 +2366,14 @@ func encAlias(out []byte, v *Alias, depth int) []byte {
 		out = append(out, ':', ' ')
 		out = encModelCapabilities(out, v.Capabilities, depth+1)
 	}
+	if v.OutputLength != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "output_length")
+		out = append(out, ':', ' ')
+		out = num(out, v.OutputLength)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2103,6 +2418,12 @@ func encEngine(out []byte, v *Engine, depth int) []byte {
 	if n := len(v.Source); n > 256 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
+	if n := len(v.Binding); n > 32 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.BindingReason); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
 	out = append(out, '{')
 	out = append(out, '\n')
 	out = pad(out, depth+1)
@@ -2129,6 +2450,22 @@ func encEngine(out []byte, v *Engine, depth int) []byte {
 	out = esc(out, "source")
 	out = append(out, ':', ' ')
 	out = esc(out, v.Source)
+	if v.Binding != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "binding")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Binding)
+	}
+	if v.BindingReason != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "binding_reason")
+		out = append(out, ':', ' ')
+		out = esc(out, v.BindingReason)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2320,6 +2657,9 @@ func encFamily(out []byte, v *Family, depth int) []byte {
 	if n := len(v.Objects); n > 65536 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
+	if n := len(v.Offered); n > 65536 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
 	out = append(out, '{')
 	out = append(out, '\n')
 	out = pad(out, depth+1)
@@ -2372,6 +2712,14 @@ func encFamily(out []byte, v *Family, depth int) []byte {
 		out = append(out, ':', ' ')
 		out = encList(out, v.Objects, depth+1, encModelObject)
 	}
+	if len(v.Offered) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "offered")
+		out = append(out, ':', ' ')
+		out = encList(out, v.Offered, depth+1, encModelEngine)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -2395,8 +2743,88 @@ func encModelsSnapshot(out []byte, v *ModelsSnapshot, depth int) []byte {
 	return append(out, '}')
 }
 
+func encResidentModel(out []byte, v *ResidentModel, depth int) []byte {
+	if n := len(v.Model); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Cards); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.Cards {
+		if n := len(oaElement); n < 1 || n > 64 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.LoadedBy); n > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.LoadReason); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "model")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Model)
+	if len(v.Cards) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "cards")
+		out = append(out, ':', ' ')
+		out = strs(out, v.Cards, depth+1)
+	}
+	if v.Bytes != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "bytes")
+		out = append(out, ':', ' ')
+		out = num(out, v.Bytes)
+	}
+	if v.LastUsed != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "last_used")
+		out = append(out, ':', ' ')
+		out = esc(out, writeTimestamp(v.LastUsed))
+	}
+	if v.UnloadAt != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "unload_at")
+		out = append(out, ':', ' ')
+		out = esc(out, writeTimestamp(v.UnloadAt))
+	}
+	if v.LoadedBy != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "loaded_by")
+		out = append(out, ':', ' ')
+		out = esc(out, v.LoadedBy)
+	}
+	if v.LoadReason != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "load_reason")
+		out = append(out, ':', ' ')
+		out = esc(out, v.LoadReason)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encHostState(out []byte, v *HostState, depth int) []byte {
 	if n := len(v.Engines); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Residents); n > 256 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
 	out = append(out, '{')
@@ -2516,6 +2944,14 @@ func encHostState(out []byte, v *HostState, depth int) []byte {
 		out = esc(out, "engines")
 		out = append(out, ':', ' ')
 		out = encList(out, v.Engines, depth+1, encEngine)
+	}
+	if len(v.Residents) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "residents")
+		out = append(out, ':', ' ')
+		out = encList(out, v.Residents, depth+1, encResidentModel)
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -2733,6 +3169,9 @@ func encOffer(out []byte, v *Offer, depth int) []byte {
 	if n := len(v.Title); n > 128 {
 		panic(&Refusal{Word: "bad_value", Offset: 0})
 	}
+	if v.Output < 0 || v.Output > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
 	out = append(out, '{')
 	out = append(out, '\n')
 	out = pad(out, depth+1)
@@ -2784,6 +3223,14 @@ func encOffer(out []byte, v *Offer, depth int) []byte {
 		out = esc(out, "title")
 		out = append(out, ':', ' ')
 		out = esc(out, v.Title)
+	}
+	if v.Output != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "output")
+		out = append(out, ':', ' ')
+		out = num(out, v.Output)
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -2899,6 +3346,35 @@ func encModalityPage(out []byte, v *ModalityPage, depth int) []byte {
 	} else {
 		out = append(out, 'f', 'a', 'l', 's', 'e')
 	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encHostsObservation(out []byte, v *HostsObservation, depth int) []byte {
+	if n := len(v.Next); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Next {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if !(v.Outcome).Known() {
+		panic(&Refusal{Word: "bad_enum", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Outcome.String())
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "next")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Next)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3358,6 +3834,35 @@ func encOARouterObserveOfferArguments(out []byte, v *oaRouterObserveOfferArgumen
 	return append(out, '}')
 }
 
+func encOARouterObserveHostsArguments(out []byte, v *oaRouterObserveHostsArguments, depth int) []byte {
+	if n := len(v.After); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "after")
+	out = append(out, ':', ' ')
+	out = esc(out, v.After)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wait_ms")
+	out = append(out, ':', ' ')
+	out = num(out, v.WaitMs)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -3383,6 +3888,14 @@ func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = esc(out, "arguments")
 	out = append(out, ':', ' ')
 	out = append(out, v.Arguments...)
+	if v.TimeoutMs != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "timeout_ms")
+		out = append(out, ':', ' ')
+		out = num(out, *v.TimeoutMs)
+	}
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -3513,6 +4026,18 @@ func encOARouterObserveOfferResult(out []byte, v *oaRouterObserveOfferResult, de
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encOfferObservation(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOARouterObserveHostsResult(out []byte, v *oaRouterObserveHostsResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encHostsObservation(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -4758,6 +5283,109 @@ func (r *reader) decodeReasoningSupport() (*ReasoningSupport, error) {
 	return v, nil
 }
 
+func (r *reader) decodeVoice() (*Voice, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &Voice{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "id":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.ID = x
+			case "name":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Name = x
+			case "languages":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.Languages = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.ID); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Name); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Languages); n > 16 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.Languages {
+		if n := len(oaElement); n < 1 || n > 35 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeModelCapabilities() (*ModelCapabilities, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -4847,6 +5475,46 @@ func (r *reader) decodeModelCapabilities() (*ModelCapabilities, error) {
 					return nil, err
 				}
 				v.Extensions = x
+			case "voices":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := decodeList(r, (*reader).decodeVoice)
+				if err != nil {
+					return nil, err
+				}
+				v.Voices = x
+			case "tools_strict":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.ToolsStrict = &x
+			case "tools_required":
+				if seen&256 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 256
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.ToolsRequired = &x
+			case "tools_parallel":
+				if seen&512 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 512
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.ToolsParallel = &x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -4888,6 +5556,9 @@ func (r *reader) decodeModelCapabilities() (*ModelCapabilities, error) {
 		}
 	}
 	if n := len(v.Extensions); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Voices); n > 256 {
 		return nil, r.refuse("bad_value")
 	}
 	return v, nil
@@ -5022,6 +5693,16 @@ func (r *reader) decodeAlias() (*Alias, error) {
 					return nil, err
 				}
 				v.Capabilities = x
+			case "output_length":
+				if seen&1024 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1024
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.OutputLength = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -5048,6 +5729,9 @@ func (r *reader) decodeAlias() (*Alias, error) {
 	r.depth--
 	if seen&15 != 15 {
 		return nil, r.refuse("missing_field")
+	}
+	if v.OutputLength < 0 || v.OutputLength > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
 	}
 	return v, nil
 }
@@ -5210,6 +5894,26 @@ func (r *reader) decodeEngine() (*Engine, error) {
 					return nil, err
 				}
 				v.Source = x
+			case "binding":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Binding = x
+			case "binding_reason":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.BindingReason = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -5247,6 +5951,12 @@ func (r *reader) decodeEngine() (*Engine, error) {
 		return nil, r.refuse("bad_value")
 	}
 	if n := len(v.Source); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Binding); n > 32 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.BindingReason); n > 256 {
 		return nil, r.refuse("bad_value")
 	}
 	return v, nil
@@ -5692,6 +6402,16 @@ func (r *reader) decodeFamily() (*Family, error) {
 					return nil, err
 				}
 				v.Objects = x
+			case "offered":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := decodeList(r, (*reader).decodeModelEngine)
+				if err != nil {
+					return nil, err
+				}
+				v.Offered = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -5723,6 +6443,9 @@ func (r *reader) decodeFamily() (*Family, error) {
 		return nil, r.refuse("bad_value")
 	}
 	if n := len(v.Objects); n > 65536 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Offered); n > 65536 {
 		return nil, r.refuse("bad_value")
 	}
 	return v, nil
@@ -5803,6 +6526,152 @@ func (r *reader) decodeModelsSnapshot() (*ModelsSnapshot, error) {
 	r.depth--
 	if seen&3 != 3 {
 		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeResidentModel() (*ResidentModel, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &ResidentModel{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "model":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Model = x
+			case "cards":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.Cards = x
+			case "bytes":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Bytes = x
+			case "last_used":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.timestamp()
+				if err != nil {
+					return nil, err
+				}
+				v.LastUsed = x
+			case "unload_at":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.timestamp()
+				if err != nil {
+					return nil, err
+				}
+				v.UnloadAt = x
+			case "loaded_by":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.LoadedBy = x
+			case "load_reason":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.LoadReason = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Model); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Cards); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.Cards {
+		if n := len(oaElement); n < 1 || n > 64 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.LoadedBy); n > 16 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.LoadReason); n > 256 {
+		return nil, r.refuse("bad_value")
 	}
 	return v, nil
 }
@@ -5987,6 +6856,16 @@ func (r *reader) decodeHostState() (*HostState, error) {
 					return nil, err
 				}
 				v.Engines = x
+			case "residents":
+				if seen&32768 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32768
+				x, err := decodeList(r, (*reader).decodeResidentModel)
+				if err != nil {
+					return nil, err
+				}
+				v.Residents = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -6015,6 +6894,9 @@ func (r *reader) decodeHostState() (*HostState, error) {
 		return nil, r.refuse("missing_field")
 	}
 	if n := len(v.Engines); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Residents); n > 256 {
 		return nil, r.refuse("bad_value")
 	}
 	return v, nil
@@ -6701,6 +7583,16 @@ func (r *reader) decodeOffer() (*Offer, error) {
 					return nil, err
 				}
 				v.Title = x
+			case "output":
+				if seen&256 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 256
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Output = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -6729,6 +7621,9 @@ func (r *reader) decodeOffer() (*Offer, error) {
 		return nil, r.refuse("missing_field")
 	}
 	if n := len(v.Title); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Output < 0 || v.Output > 9223372036854775807 {
 		return nil, r.refuse("bad_value")
 	}
 	return v, nil
@@ -7052,6 +7947,100 @@ func (r *reader) decodeModalityPage() (*ModalityPage, error) {
 	}
 	if n := len(v.Next); n > 256 {
 		return nil, r.refuse("bad_value")
+	}
+	if !(v.Outcome).Known() {
+		return nil, r.refuse("bad_enum")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeHostsObservation() (*HostsObservation, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &HostsObservation{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				word, ok := ParseHostsObservationOutcome(x)
+				if !ok {
+					return nil, r.refuse("bad_enum")
+				}
+				v.Outcome = word
+			case "next":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Next = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Next); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Next {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
 	}
 	if !(v.Outcome).Known() {
 		return nil, r.refuse("bad_enum")
@@ -8149,6 +9138,86 @@ func (r *reader) decodeOARouterObserveOfferArguments() (*oaRouterObserveOfferArg
 	return v, nil
 }
 
+func (r *reader) decodeOARouterObserveHostsArguments() (*oaRouterObserveHostsArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRouterObserveHostsArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "after":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.After = x
+			case "wait_ms":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.WaitMs = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.After); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.After {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if v.WaitMs < 0 || v.WaitMs > 30000 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -8217,6 +9286,16 @@ func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 					return nil, err
 				}
 				v.Arguments = x
+			case "timeout_ms":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.TimeoutMs = &x
 			default:
 				return nil, r.refuse("unknown_field")
 			}
@@ -8760,6 +9839,65 @@ func (r *reader) decodeOARouterObserveOfferResult() (*oaRouterObserveOfferResult
 	return v, nil
 }
 
+func (r *reader) decodeOARouterObserveHostsResult() (*oaRouterObserveHostsResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaRouterObserveHostsResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeHostsObservation()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*PickRequest, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -8823,6 +9961,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encReasoningSupport(nil, v, 0), nil
+	case Voice:
+		return encVoice(nil, &v, 0), nil
+	case *Voice:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encVoice(nil, v, 0), nil
 	case ModelCapabilities:
 		return encModelCapabilities(nil, &v, 0), nil
 	case *ModelCapabilities:
@@ -8879,6 +10024,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encModelsSnapshot(nil, v, 0), nil
+	case ResidentModel:
+		return encResidentModel(nil, &v, 0), nil
+	case *ResidentModel:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encResidentModel(nil, v, 0), nil
 	case HostState:
 		return encHostState(nil, &v, 0), nil
 	case *HostState:
@@ -8949,6 +10101,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encModalityPage(nil, v, 0), nil
+	case HostsObservation:
+		return encHostsObservation(nil, &v, 0), nil
+	case *HostsObservation:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encHostsObservation(nil, v, 0), nil
 	case EndpointRefusalDetail:
 		return encEndpointRefusalDetail(nil, &v, 0), nil
 	case *EndpointRefusalDetail:
@@ -9064,6 +10223,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *Voice:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeVoice()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *ModelCapabilities:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -9167,6 +10340,20 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeModelsSnapshot()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *ResidentModel:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeResidentModel()
 		if err != nil {
 			return err
 		}
@@ -9316,6 +10503,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *HostsObservation:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeHostsObservation()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *EndpointRefusalDetail:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -9425,6 +10626,93 @@ func servicePayload(frame []byte) (*oaServiceFrame, error) {
 	return v, nil
 }
 
+// CallContext is the context a handler of frame runs under: parent, the
+// transport's call context, which ends when the caller's connection closes,
+// ending also when the caller's remaining time the envelope carries runs out
+// (timeout_ms, abstraction-ipc IPC-A1). A frame without timeout_ms keeps
+// parent's own deadline, the server's documented default.
+func CallContext(parent context.Context, frame []byte) (context.Context, context.CancelFunc) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return context.WithCancel(parent)
+	}
+	return callContext(parent, v)
+}
+
+// maxTimeoutMs is 100 years: a timeout_ms above it reads as absent (IPC-A1).
+const maxTimeoutMs = int64(100 * 365 * 24 * 3600 * 1000)
+
+func callContext(parent context.Context, v *oaServiceFrame) (context.Context, context.CancelFunc) {
+	if v.TimeoutMs == nil || *v.TimeoutMs > maxTimeoutMs {
+		return context.WithCancel(parent)
+	}
+	ms := *v.TimeoutMs
+	if ms < 0 {
+		ms = 0
+	}
+	return context.WithTimeout(parent, time.Duration(ms)*time.Millisecond)
+}
+
+// RetimedFrame is frame with its timeout_ms set to timeoutMs, or removed when
+// timeoutMs is nil, for a relay that forwards a frame it received
+// (abstraction-ipc IPC-D2): the remainder to a peer that reads it, nothing to
+// one that did not advertise it (IPC-S6).
+func RetimedFrame(frame []byte, timeoutMs *int64) (out []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				out = nil
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	v.TimeoutMs = timeoutMs
+	out = encOAServiceFrame(nil, v, 0)
+	if _, err = servicePayload(out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// exchangeTimed sends a client's frame. A transport whose peer reads
+// timeout_ms (IPC-S6) has it rebuilt with the call's remaining milliseconds
+// when it writes; any other transport sends frame as it is.
+func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error) {
+	if x, ok := t.(interface {
+		ExchangeFrameTimed([]byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return x.ExchangeFrameTimed(frame, func(ms int64) (out []byte, err error) {
+			defer func() {
+				if p := recover(); p != nil {
+					if e, ok := p.(*Refusal); ok {
+						out = nil
+						err = e
+					} else {
+						panic(p)
+					}
+				}
+			}()
+			v.TimeoutMs = &ms
+			out = encOAServiceFrame(nil, &v, 0)
+			if _, err = servicePayload(out); err != nil {
+				return nil, err
+			}
+			return out, nil
+		})
+	}
+	x, ok := t.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return x.ExchangeFrame(frame)
+}
+
 // ExchangeFrame returns the response associated with this call. Correlation,
 // serialization and deadlines belong to the transport, not this codec.
 type FrameExchanger interface {
@@ -9492,13 +10780,13 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	}()
 	reply := oaServiceReply{Version: 1, Service: v.Service, Method: v.Method, Ok: err == nil, Payload: payload}
 	if err != nil {
-		e := oaServiceError{Code: string(ServiceErrorCodeHandlerError), Message: "handler failed"}
+		e := oaServiceError{Code: string(ServiceErrorCodeInternal), Message: "handler failed"}
 		switch x := err.(type) {
 		case *ServiceError:
 			if x.Code != "" {
 				e.Code = string(x.Code)
+				e.Message = x.Message
 			}
-			e.Message = x.Message
 		case DispatchError:
 			e.Code = string(x)
 			e.Message = ""
@@ -9518,7 +10806,12 @@ func serviceReply(v *oaServiceFrame, payload Raw, err error) (frame []byte, outE
 	return frame, nil
 }
 
-// handlerPanic writes a recovered handler panic and its stack to standard error.
+// handlerPanicSlog is log/slog's handler as this package found it; a program
+// that replaces it receives handler panics (logging LOG-S18).
+var handlerPanicSlog = slog.Default().Handler()
+
+// handlerPanic writes a recovered handler panic and its stack to standard
+// error, and to the program's own slog handler when it installed one.
 func handlerPanic(service, method string, p interface{}) {
 	value := "a value that is neither a string nor an error"
 	func() {
@@ -9532,7 +10825,14 @@ func handlerPanic(service, method string, p interface{}) {
 			value = v.String()
 		}
 	}()
-	print(service, " ", method, ": handler panic: ", value, "\n", string(debug.Stack()))
+	stack := string(debug.Stack())
+	print(service, " ", method, ": handler panic: ", value, "\n", stack)
+	go func() {
+		defer func() { _ = recover() }()
+		if slog.Default().Handler() != handlerPanicSlog {
+			slog.Error("handler panic", "crash.kind", "panic", "crash.source", "dispatcher", "crash.service", service, "crash.method", method, "crash.value", value, "crash.stack", stack)
+		}
+	}()
 }
 
 // EndpointContract is abstraction.facade/endpoint@1, which every dispatcher
@@ -9650,6 +10950,18 @@ func ServeEndpoint(frame []byte, program, version string, services ...ServedServ
 
 // ServeEndpointWithChecks supplies one program-level observation list.
 func ServeEndpointWithChecks(frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(context.Background(), frame, program, version, checks, services...)
+}
+
+// ServeEndpointContext is ServeEndpoint under the transport's call context,
+// which ends when the caller's connection closes. Each service answers
+// through its ExchangeFrameContext, whose handler runs under ctx ending also
+// at the caller's timeout_ms.
+func ServeEndpointContext(ctx context.Context, frame []byte, program, version string, services ...ServedService) ([]byte, error) {
+	return serveEndpoint(ctx, frame, program, version, nil, services...)
+}
+
+func serveEndpoint(ctx context.Context, frame []byte, program, version string, checks []EndpointProducerCheck, services ...ServedService) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -9664,6 +10976,11 @@ func ServeEndpointWithChecks(frame []byte, program, version string, checks []End
 	for _, service := range services {
 		if service.ServiceContract() != v.Service {
 			continue
+		}
+		if exchanger, ok := service.(interface {
+			ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+		}); ok {
+			return exchanger.ExchangeFrameContext(ctx, frame)
 		}
 		if exchanger, ok := service.(interface{ ExchangeFrame([]byte) ([]byte, error) }); ok {
 			return exchanger.ExchangeFrame(frame)
@@ -9744,7 +11061,7 @@ func ServeEndpointRemote(frame []byte, program, version string, admit func(contr
 		defer func() {
 			if p := recover(); p != nil {
 				handlerPanic(v.Service, v.Method+" admission", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}()
 		return admit(v.Service, v.Method, profile)
@@ -9806,6 +11123,63 @@ func RemoteMethodProfile(service interface{}, contract, method string) string {
 	return "local"
 }
 
+// contextTransport sends each frame under one context. A context already done
+// sends nothing; otherwise the frame goes through the transport's
+// ExchangeFrameContext or WriteFrameContext when it has them, as
+// listen.FrameClient does, or its ExchangeFrame or WriteFrame.
+type contextTransport struct {
+	transport interface{}
+	ctx       context.Context
+}
+
+func withContext(transport interface{}, ctx context.Context) contextTransport {
+	if c, ok := transport.(contextTransport); ok {
+		transport = c.transport
+	}
+	return contextTransport{transport: transport, ctx: ctx}
+}
+func (c contextTransport) ExchangeFrame(frame []byte) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameContext(context.Context, []byte) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ ExchangeFrame([]byte) ([]byte, error) })
+	if !ok {
+		return nil, DispatchError("wrong_mode")
+	}
+	return t.ExchangeFrame(frame)
+}
+func (c contextTransport) ExchangeFrameTimed(frame []byte, timed func(int64) ([]byte, error)) ([]byte, error) {
+	if err := c.ctx.Err(); err != nil {
+		return nil, err
+	}
+	if t, ok := c.transport.(interface {
+		ExchangeFrameTimedContext(context.Context, []byte, func(int64) ([]byte, error)) ([]byte, error)
+	}); ok {
+		return t.ExchangeFrameTimedContext(c.ctx, frame, timed)
+	}
+	return c.ExchangeFrame(frame)
+}
+func (c contextTransport) WriteFrame(frame []byte) error {
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	if t, ok := c.transport.(interface {
+		WriteFrameContext(context.Context, []byte) error
+	}); ok {
+		return t.WriteFrameContext(c.ctx, frame)
+	}
+	t, ok := c.transport.(interface{ WriteFrame([]byte) error })
+	if !ok {
+		return DispatchError("wrong_mode")
+	}
+	return t.WriteFrame(frame)
+}
+
 type Router interface {
 	Modalities(cursor string, limit int64) (ModalityPage, error)
 	Models(fresh bool) (ModelsSnapshot, error)
@@ -9813,6 +11187,7 @@ type Router interface {
 	Pick(request PickRequest) (PickResult, error)
 	Offer(request OfferRequest) (OfferSnapshot, error)
 	ObserveOffer(request OfferRequest, cursor string, waitMs int64) (OfferObservation, error)
+	ObserveHosts(after string, waitMs int64) (HostsObservation, error)
 }
 type RouterTransport interface {
 	FrameExchanger
@@ -9821,8 +11196,26 @@ type RouterClient struct{ transport RouterTransport }
 
 func NewRouterClient(t RouterTransport) *RouterClient { return &RouterClient{transport: t} }
 
-type RouterDispatcher struct{ Handler Router }
+type RouterDispatcher struct {
+	Handler Router
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) Router
+}
 
+func (d *RouterDispatcher) handler(ctx context.Context, v *oaServiceFrame) (Router, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *RouterClient) WithContext(ctx context.Context) *RouterClient {
+	return &RouterClient{transport: withContext(c.transport, ctx)}
+}
 func (d *RouterDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
 	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
 		return "see", true
@@ -9846,6 +11239,8 @@ func (d *RouterDispatcher) RemoteMethodProfile(contract, method string) (string,
 		return "see", true
 	case "ObserveOffer":
 		return "see", true
+	case "ObserveHosts":
+		return "see", true
 	}
 	return "local", false
 }
@@ -9866,7 +11261,7 @@ func (c *RouterClient) Modalities(cursor string, limit int64) (result ModalityPa
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9908,7 +11303,7 @@ func (c *RouterClient) Models(fresh bool) (result ModelsSnapshot, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9950,7 +11345,7 @@ func (c *RouterClient) Hosts(fresh bool) (result HostsSnapshot, err error) {
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -9992,7 +11387,7 @@ func (c *RouterClient) Pick(request PickRequest) (result PickResult, err error) 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10034,7 +11429,7 @@ func (c *RouterClient) Offer(request OfferRequest) (result OfferSnapshot, err er
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10076,7 +11471,7 @@ func (c *RouterClient) ObserveOffer(request OfferRequest, cursor string, waitMs 
 		return
 	}
 	var response []byte
-	response, err = c.transport.ExchangeFrame(frame)
+	response, err = exchangeTimed(c.transport, frame, v)
 	if err != nil {
 		return
 	}
@@ -10100,6 +11495,69 @@ func (c *RouterClient) ObserveOffer(request OfferRequest, cursor string, waitMs 
 	}
 	result = decoded.Value
 	return
+}
+func (c *RouterClient) ObserveHosts(after string, waitMs int64) (result HostsObservation, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaRouterObserveHostsArguments{After: after, WaitMs: waitMs}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.router/router@1", Method: "ObserveHosts", Arguments: Raw(encOARouterObserveHostsArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaRouterObserveHostsResult
+	decoded, err = r.decodeOARouterObserveHostsResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// ObserveHostsPages yields one bounded observation per request. A later range resumes
+// at the last successful cursor after an error; no call is retried inside a request.
+func (c *RouterClient) ObserveHostsPages(after string, waitMs int64) func(func(HostsObservation, error) bool) {
+	return func(_observeYield func(HostsObservation, error) bool) {
+		if waitMs < 0 || waitMs > 30000 {
+			var _observePage HostsObservation
+			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
+			return
+		}
+		for {
+			_observePage, _observeErr := c.ObserveHosts(after, waitMs)
+			if _observeErr == nil {
+				after = _observePage.Next
+			}
+			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+				return
+			}
+		}
+	}
 }
 
 // DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
@@ -10130,7 +11588,7 @@ func (d *RouterDispatcher) ServiceContract() string { return "abstraction.router
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *RouterDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:8a9045daebcf3d01392413bf80f4b023134004c28aac079a74dfd5140c73c47d"
+	return "sha256:73806805a304857cd806e85dd254ee210da8807edc4ffbf6b6a36868b75bd793"
 }
 func (d *RouterDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -10153,11 +11611,22 @@ func (d *RouterDispatcher) WriteFrame(frame []byte) error {
 		return DispatchError("wrong_mode")
 	case "ObserveOffer":
 		return DispatchError("wrong_mode")
+	case "ObserveHosts":
+		return DispatchError("wrong_mode")
 	default:
 		return DispatchError("unknown_method")
 	}
 }
+
+// ExchangeFrame answers one request frame outside any transport call.
 func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *RouterDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
 	v, err := servicePayload(frame)
 	if err != nil {
 		return nil, err
@@ -10183,7 +11652,9 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeModalities(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeModalities(h, args)
 		return serviceReply(v, payload, err)
 	case "Models":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10196,7 +11667,9 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeModels(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeModels(h, args)
 		return serviceReply(v, payload, err)
 	case "Hosts":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10209,7 +11682,9 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeHosts(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeHosts(h, args)
 		return serviceReply(v, payload, err)
 	case "Pick":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10222,7 +11697,9 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokePick(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokePick(h, args)
 		return serviceReply(v, payload, err)
 	case "Offer":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10235,7 +11712,9 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeOffer(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeOffer(h, args)
 		return serviceReply(v, payload, err)
 	case "ObserveOffer":
 		r := &reader{buf: []byte(v.Arguments), depth: 1}
@@ -10248,13 +11727,30 @@ func (d *RouterDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
 		if r.pos != len(r.buf) {
 			return serviceReply(v, "", r.refuse("trailing_bytes"))
 		}
-		payload, err := d.invokeObserveOffer(args)
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveOffer(h, args)
+		return serviceReply(v, payload, err)
+	case "ObserveHosts":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOARouterObserveHostsArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeObserveHosts(h, args)
 		return serviceReply(v, payload, err)
 	default:
 		return serviceReply(v, "", DispatchError("unknown_method"))
 	}
 }
-func (d *RouterDispatcher) invokeModalities(args *oaRouterModalitiesArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokeModalities(h Router, args *oaRouterModalitiesArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10262,12 +11758,12 @@ func (d *RouterDispatcher) invokeModalities(args *oaRouterModalitiesArguments) (
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "Modalities", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ModalityPage
-	result, err = d.Handler.Modalities(args.Cursor, args.Limit)
+	result, err = h.Modalities(args.Cursor, args.Limit)
 	if err != nil {
 		return
 	}
@@ -10287,7 +11783,7 @@ func (d *RouterDispatcher) invokeModalities(args *oaRouterModalitiesArguments) (
 	}
 	return
 }
-func (d *RouterDispatcher) invokeModels(args *oaRouterModelsArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokeModels(h Router, args *oaRouterModelsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10295,12 +11791,12 @@ func (d *RouterDispatcher) invokeModels(args *oaRouterModelsArguments) (payload 
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "Models", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result ModelsSnapshot
-	result, err = d.Handler.Models(args.Fresh)
+	result, err = h.Models(args.Fresh)
 	if err != nil {
 		return
 	}
@@ -10320,7 +11816,7 @@ func (d *RouterDispatcher) invokeModels(args *oaRouterModelsArguments) (payload 
 	}
 	return
 }
-func (d *RouterDispatcher) invokeHosts(args *oaRouterHostsArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokeHosts(h Router, args *oaRouterHostsArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10328,12 +11824,12 @@ func (d *RouterDispatcher) invokeHosts(args *oaRouterHostsArguments) (payload Ra
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "Hosts", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result HostsSnapshot
-	result, err = d.Handler.Hosts(args.Fresh)
+	result, err = h.Hosts(args.Fresh)
 	if err != nil {
 		return
 	}
@@ -10353,7 +11849,7 @@ func (d *RouterDispatcher) invokeHosts(args *oaRouterHostsArguments) (payload Ra
 	}
 	return
 }
-func (d *RouterDispatcher) invokePick(args *oaRouterPickArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokePick(h Router, args *oaRouterPickArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10361,12 +11857,12 @@ func (d *RouterDispatcher) invokePick(args *oaRouterPickArguments) (payload Raw,
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "Pick", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result PickResult
-	result, err = d.Handler.Pick(args.Request)
+	result, err = h.Pick(args.Request)
 	if err != nil {
 		return
 	}
@@ -10386,7 +11882,7 @@ func (d *RouterDispatcher) invokePick(args *oaRouterPickArguments) (payload Raw,
 	}
 	return
 }
-func (d *RouterDispatcher) invokeOffer(args *oaRouterOfferArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokeOffer(h Router, args *oaRouterOfferArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10394,12 +11890,12 @@ func (d *RouterDispatcher) invokeOffer(args *oaRouterOfferArguments) (payload Ra
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "Offer", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result OfferSnapshot
-	result, err = d.Handler.Offer(args.Request)
+	result, err = h.Offer(args.Request)
 	if err != nil {
 		return
 	}
@@ -10419,7 +11915,7 @@ func (d *RouterDispatcher) invokeOffer(args *oaRouterOfferArguments) (payload Ra
 	}
 	return
 }
-func (d *RouterDispatcher) invokeObserveOffer(args *oaRouterObserveOfferArguments) (payload Raw, err error) {
+func (d *RouterDispatcher) invokeObserveOffer(h Router, args *oaRouterObserveOfferArguments) (payload Raw, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			payload = ""
@@ -10427,12 +11923,12 @@ func (d *RouterDispatcher) invokeObserveOffer(args *oaRouterObserveOfferArgument
 				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 			} else {
 				handlerPanic("abstraction.router/router@1", "ObserveOffer", p)
-				err = &ServiceError{Code: ServiceErrorCodeHandlerError, Message: "handler failed"}
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
 			}
 		}
 	}()
 	var result OfferObservation
-	result, err = d.Handler.ObserveOffer(args.Request, args.Cursor, args.WaitMs)
+	result, err = h.ObserveOffer(args.Request, args.Cursor, args.WaitMs)
 	if err != nil {
 		return
 	}
@@ -10441,6 +11937,39 @@ func (d *RouterDispatcher) invokeObserveOffer(args *oaRouterObserveOfferArgument
 	r := &reader{buf: []byte(payload), depth: 1}
 	r.ws()
 	if _, e := r.decodeOARouterObserveOfferResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *RouterDispatcher) invokeObserveHosts(h Router, args *oaRouterObserveHostsArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.router/router@1", "ObserveHosts", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result HostsObservation
+	result, err = h.ObserveHosts(args.After, args.WaitMs)
+	if err != nil {
+		return
+	}
+	value := oaRouterObserveHostsResult{Value: result}
+	payload = Raw(encOARouterObserveHostsResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOARouterObserveHostsResult(); e != nil {
 		payload = ""
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 		return

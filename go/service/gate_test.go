@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -36,7 +37,7 @@ func serveRouter(t *testing.T, r *router.Router, install func(*Host) error) *cli
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return client.New(endpoint)
+	return client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 }
 
 func unavailable(t *testing.T, op string, err error) {

@@ -41,6 +41,13 @@
       "idempotency_key": "",
       "method": "ObserveOffer",
       "trait": "readonly"
+    },
+    {
+      "class": "read",
+      "contract": "abstraction.router/router@1",
+      "idempotency_key": "",
+      "method": "ObserveHosts",
+      "trait": "readonly"
     }
   ]
 }

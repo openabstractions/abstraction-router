@@ -25,6 +25,21 @@ func TestToWireFamilyFieldParity(t *testing.T) {
 	checkFieldParity(t, toWireFamily, nil)
 }
 
+func TestModelsCarriesOfferedAssociationsSeparately(t *testing.T) {
+	want := []router.ModelEngine{{Host: "kept-provider", Model: "offered-model", Engine: "model-engine", Profiles: []string{"image"}, Source: "offer"}}
+	answer := answerFunc(func(router.Request) (router.Response, error) {
+		return router.Response{Models: []router.Family{{Family: "offered-model", Offered: want}}}, nil
+	})
+	result, err := answer.Models(false)
+	if err != nil || len(result.Models) != 1 {
+		t.Fatalf("Models: %+v, %v", result, err)
+	}
+	family := result.Models[0]
+	if !reflect.DeepEqual(family.Offered, want) || len(family.Names) != 0 || len(family.Objects) != 0 || len(family.HeldIn) != 0 {
+		t.Fatalf("offer-only family: %+v", family)
+	}
+}
+
 // TestToWireComponentFieldParity guards toWireComponent's copy from
 // router.Component onto wire.Component.
 func TestToWireComponentFieldParity(t *testing.T) {
@@ -36,6 +51,13 @@ func TestToWireComponentFieldParity(t *testing.T) {
 // widening.
 func TestToWireHostStateFieldParity(t *testing.T) {
 	checkFieldParity(t, toWireHostState, nil)
+}
+
+// TestToWireResidentModelFieldParity guards toWireResidentModel's copy from
+// router.ResidentModel onto wire.ResidentModel, including LastUsed's and
+// UnloadAt's time.Time-to-timestamp conversion.
+func TestToWireResidentModelFieldParity(t *testing.T) {
+	checkFieldParity(t, toWireResidentModel, nil)
 }
 
 // TestToWireAskFieldParity guards toWireAsk's copy from router.Ask onto
@@ -184,7 +206,25 @@ func equalField(t *testing.T, fieldName string, outVal, inVal reflect.Value) boo
 		return (in == "" && out == nil) || (out != nil && string(*out) == string(in))
 	case "Installed", "Loads":
 		return outVal.Int() == inVal.Int()
-	case "At":
+	case "Residents":
+		in, ok := inVal.Interface().([]router.ResidentModel)
+		if !ok {
+			t.Fatalf("field %q: expected []router.ResidentModel on the internal side, got %s", fieldName, inVal.Type())
+		}
+		out, ok := outVal.Interface().([]wire.ResidentModel)
+		if !ok {
+			t.Fatalf("field %q: expected []wire.ResidentModel on the wire side, got %s", fieldName, outVal.Type())
+		}
+		if len(in) != len(out) {
+			return false
+		}
+		for i := range in {
+			if !reflect.DeepEqual(out[i], toWireResidentModel(in[i])) {
+				return false
+			}
+		}
+		return true
+	case "At", "LastUsed", "UnloadAt":
 		got, err := time.Parse(askTimeLayout, outVal.String())
 		if err != nil {
 			t.Errorf("field %q: wire value %q does not parse as askTimeLayout: %v", fieldName, outVal.String(), err)

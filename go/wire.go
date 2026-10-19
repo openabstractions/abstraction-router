@@ -21,6 +21,9 @@ const (
 	// OpObserveOffer is router@1 ObserveOffer (observe.go). It is answered
 	// and gated as Offer is; the earlier line protocol does not serve it.
 	OpObserveOffer = "observe_offer"
+	// OpObserveHosts is router@1 ObserveHosts (observe_hosts.go). It is
+	// gated as Hosts is; the earlier line protocol does not serve it.
+	OpObserveHosts = "observe_hosts"
 )
 
 // Bound is what this service requires of a caller before it will answer for it.
@@ -53,8 +56,8 @@ type Request struct {
 	// Reserve is the output budget in tokens an offer's caller keeps for the
 	// answer. Only OpOffer and OpObserveOffer read it.
 	Reserve int64 `json:"reserve,omitempty"`
-	// Wait is how long OpObserveOffer waits for its answer to differ from
-	// Cursor; the line protocol never carries it.
+	// Wait is how long OpObserveOffer and OpObserveHosts wait for their
+	// answer to differ from Cursor; the line protocol never carries it.
 	Wait time.Duration `json:"-"`
 }
 
@@ -73,9 +76,12 @@ type Response struct {
 	Asked        []Ask         `json:"asked,omitempty"`
 	Decision     *Decision     `json:"decision,omitempty"`
 	Offers       []Offer       `json:"offers,omitempty"`
-	// Cursor is OpObserveOffer's digest of Offers; the line protocol never
-	// carries it.
+	// Cursor is OpObserveOffer's digest of Offers, or OpObserveHosts' next
+	// cursor; the line protocol never carries it.
 	Cursor string `json:"-"`
+	// Observed is OpObserveHosts' outcome word (HostsChanged and the rest);
+	// the line protocol never carries it.
+	Observed string `json:"-"`
 }
 
 // Offer is one family a caller may ask for a profile (ROUTE-D8): the name to
@@ -99,6 +105,9 @@ type Offer struct {
 	Unknown []string `json:"unknown,omitempty"`
 	// Title is the family's display name, as on Family.
 	Title string `json:"title,omitempty"`
+	// Output is the smallest OutputLength across the counted aliases that
+	// state one, 0 when none does.
+	Output int64 `json:"output,omitempty"`
 }
 
 // Placements an offer request names.
@@ -140,6 +149,8 @@ type Family struct {
 	// none is known. It is shown to people and never asked for.
 	Title   string        `json:"title,omitempty"`
 	Objects []ModelObject `json:"objects,omitempty"`
+	// Offered carries a kept provider's engine associations for models the PC lacks.
+	Offered []ModelEngine `json:"offered,omitempty"`
 }
 
 type Engine = wire.Engine
@@ -188,6 +199,10 @@ type Alias struct {
 	// Capabilities is what this alias takes and gives on its host
 	// (capabilities.go); nil when no source states anything.
 	Capabilities *ModelCapabilities `json:"capabilities,omitempty"`
+	// OutputLength is the output token limit the host's model listing states
+	// for this name, else the one its engine package's profile key output
+	// states; zero when neither states one.
+	OutputLength int64 `json:"output_length,omitempty"`
 }
 
 // HostState names a hosted host's wire and credential name; it never carries a
@@ -208,7 +223,35 @@ type HostState struct {
 	Domain            string            `json:"domain,omitempty"`
 	AvailabilityCause AvailabilityCause `json:"availability_cause,omitempty"`
 	Engines           []Engine          `json:"engines,omitempty"`
+	// Residents details each resident model its host reports facts for
+	// (router.thrift ResidentModel); nil when the host reports none.
+	Residents []ResidentModel `json:"residents,omitempty"`
 }
+
+// ResidentModel is one model a host holds loaded now, as its host reports it.
+// Model is a name in HostState.Resident. Cards are the resource table's
+// card:<n> names it occupies. UnloadAt is when the host unloads it if nothing
+// uses it, zero for a pinned model or one whose host reports no expiry.
+// LoadedBy is LoadedByOA when OA loaded the model and lent it to the
+// engine, and LoadedByEngine when the engine read the model file, with
+// LoadReason the one-line reason. Each host adapter fills what its host
+// reports and leaves the rest zero.
+type ResidentModel struct {
+	Model      string    `json:"model"`
+	Cards      []string  `json:"cards,omitempty"`
+	Bytes      int64     `json:"bytes,omitempty"`
+	LastUsed   time.Time `json:"last_used,omitzero"`
+	UnloadAt   time.Time `json:"unload_at,omitzero"`
+	LoadedBy   string    `json:"loaded_by,omitempty"`
+	LoadReason string    `json:"load_reason,omitempty"`
+}
+
+// The values of ResidentModel.LoadedBy (router.thrift ResidentModel
+// loaded_by).
+const (
+	LoadedByOA     = "oa"
+	LoadedByEngine = "engine"
+)
 
 // AvailabilityCause classifies a failed listing observation without interpreting
 // its diagnostic text. An empty value means no cause was established.

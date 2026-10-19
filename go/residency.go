@@ -1,5 +1,10 @@
 package router
 
+import (
+	"context"
+	"reflect"
+)
+
 // Who holds the machine's accelerator memory is a resource question, and it
 // moved out of this package on 2026-09-22 into abstraction.resource/table@1
 // (research/architecture-review-2026-09-22.md R4). The router measured the
@@ -16,33 +21,86 @@ type ResidencySource interface {
 	Holders(fresh bool) ([]Holder, error)
 }
 
+type residencyOccurrence struct {
+	source ResidencySource
+	flight *residencyRead // guarded by Router.residencyMu
+}
+
+type residencyRead struct {
+	done     chan struct{}
+	ctx      context.Context
+	holders  []Holder
+	why      string
+	complete bool
+}
+
 // SetResidency replaces where this router reads holders. A nil source leaves
 // the residency answer empty with a reason, and never an invented zero.
 func (r *Router) SetResidency(source ResidencySource) {
 	r.residencyMu.Lock()
 	defer r.residencyMu.Unlock()
-	r.residency = source
-}
-
-func (r *Router) residencySource() ResidencySource {
-	r.residencyMu.Lock()
-	defer r.residencyMu.Unlock()
-	return r.residency
+	if source == nil {
+		r.residency = nil
+		return
+	}
+	if r.residency != nil && reflect.ValueOf(source).Comparable() && r.residency.source == source {
+		return
+	}
+	r.residency = &residencyOccurrence{source: source}
 }
 
 // noResidencySource is what a residency answer says when nothing reads the
 // table for this router.
 const noResidencySource = "no resource table is wired to this router; who holds the card is not read here"
 
-// readHolders is the Survey's one call into the source.
-func (r *Router) readHolders(fresh bool) ([]Holder, string) {
-	source := r.residencySource()
-	if source == nil {
+// surveyHolders keeps the last reported rows when collection expires. One
+// operation per occurrence owns the source until it really exits.
+func (r *Router) surveyHolders(ctx context.Context, prior []Holder, priorWhy string) ([]Holder, string) {
+	if ctx.Err() != nil {
+		return prior, priorWhy
+	}
+	r.residencyMu.Lock()
+	occurrence := r.residency
+	if occurrence == nil {
+		r.residencyMu.Unlock()
 		return nil, noResidencySource
 	}
-	holders, err := source.Holders(fresh)
-	if err != nil {
-		return nil, err.Error()
+	work := occurrence.flight
+	if work != nil && work.ctx.Err() != nil {
+		r.residencyMu.Unlock()
+		return prior, priorWhy
 	}
-	return holders, ""
+	if work == nil {
+		work = &residencyRead{done: make(chan struct{}), ctx: ctx}
+		occurrence.flight = work
+		go func() {
+			if ctx.Err() == nil {
+				holders, err := occurrence.source.Holders(false)
+				if ctx.Err() == nil {
+					work.complete = true
+					if err != nil {
+						work.why = err.Error()
+					} else {
+						work.holders = holders
+					}
+				}
+			}
+			r.residencyMu.Lock()
+			occurrence.flight = nil
+			close(work.done)
+			r.residencyMu.Unlock()
+		}()
+	}
+	r.residencyMu.Unlock()
+	select {
+	case <-work.done:
+		r.residencyMu.Lock()
+		current := occurrence == r.residency
+		r.residencyMu.Unlock()
+		if current && work.complete && ctx.Err() == nil {
+			return work.holders, work.why
+		}
+	case <-ctx.Done():
+	}
+	return prior, priorWhy
 }

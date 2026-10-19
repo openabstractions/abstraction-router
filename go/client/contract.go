@@ -82,6 +82,7 @@ const ReasoningEffortHigh = wire.ReasoningEffortHigh
 func ReasoningEffortValues() []ReasoningEffort { return wire.ReasoningEffortValues() }
 
 type ReasoningSupport = wire.ReasoningSupport
+type ResidentModel = wire.ResidentModel
 type ServiceErrorCode = wire.ServiceErrorCode
 
 const ServiceErrorCodeHandlerError = wire.ServiceErrorCodeHandlerError
@@ -98,3 +99,5 @@ const ServiceErrorCodeUnavailable = wire.ServiceErrorCodeUnavailable
 const ServiceErrorCodeForbidden = wire.ServiceErrorCodeForbidden
 
 func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }
+
+type Voice = wire.Voice

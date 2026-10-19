@@ -169,6 +169,15 @@ class ModalityOutcome(_StrEnum):
     NOT_PERMITTED = "not_permitted"
 
 
+class HostsObservationOutcome(_StrEnum):
+    CHANGED = "changed"
+    UNCHANGED = "unchanged"
+    GAP = "gap"
+    FORBIDDEN = "forbidden"
+    UNAVAILABLE = "unavailable"
+    INVALID = "invalid"
+
+
 class ServiceErrorCode(_StrEnum):
     HANDLER_ERROR = "handler_error"
     INVALID_RESULT = "invalid_result"
@@ -246,14 +255,31 @@ class ReasoningSupport:
 
 
 @dataclasses.dataclass(kw_only=True)
+class Voice:
+    """One voice a speech alias speaks. id is what abstraction.inference/speech@1
+    SpeechRequest voice takes for this alias. name is its display name, empty
+    when the provider states none. languages are the BCP 47 tags it speaks, in
+    the provider's order; empty when unstated. Display data; it grants nothing."""
+
+    id: str = ""
+    name: str = ""
+    languages: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(kw_only=True)
 class ModelCapabilities:
     """What one alias on its host takes and gives: input and output modalities
     (text, image, audio, video), tool calls, structured output, its reasoning
-    controls and the chat@3 extension names it supports. Sources in order: the
-    catalogue entry for the model, then the engine's own facts (a loaded vision
-    projector, the chat template's tool section), then the hosted provider's
-    model listing. A fact no source states is absent, never guessed. Display
-    data; it grants nothing."""
+    controls, the chat@3 extension names it supports and, for a speech alias,
+    the voices it speaks. tools_strict is true when it holds a tool's arguments
+    to that tool's schema for a strict tool, tools_required when it honours a
+    required or named tool choice, and tools_parallel when it takes parallel
+    tool calls; abstraction.inference/chat@3 passes each of these to a model
+    that states it and refuses it otherwise. Sources in order: the catalogue
+    entry for the model, then the engine's own facts (a loaded vision projector,
+    the chat template's tool section), then the hosted provider's model listing.
+    A fact no source states is absent, never guessed. Display data; it grants
+    nothing."""
 
     input: list[str] = dataclasses.field(default_factory=list)
     output: list[str] = dataclasses.field(default_factory=list)
@@ -261,6 +287,10 @@ class ModelCapabilities:
     structured_output: bool | None = None
     reasoning: ReasoningSupport | None = None
     extensions: list[str] = dataclasses.field(default_factory=list)
+    voices: list[Voice] = dataclasses.field(default_factory=list)
+    tools_strict: bool | None = None
+    tools_required: bool | None = None
+    tools_parallel: bool | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -279,7 +309,10 @@ class Alias:
     reports none. effective_context_length is a positive per-request context
     limit the host currently reports: the loaded value when the model is
     resident, otherwise its configured value when the host reports one; zero
-    when unknown. A nonpositive or contradictory effective value is omitted."""
+    when unknown. A nonpositive or contradictory effective value is omitted.
+    output_length is the output token limit the host's model listing or the
+    engine package's profile key output states for this alias, the listing
+    first; zero when neither states one."""
 
     host: str = ""
     name: str = ""
@@ -291,6 +324,7 @@ class Alias:
     context_length: int = 0
     effective_context_length: int = 0
     capabilities: ModelCapabilities | None = None
+    output_length: int = 0
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -314,12 +348,18 @@ class Engine:
     """The provider's selected program loading weights (vocabulary D12), identified
     within its host and registration generation. Version is omitted when
     unreported. Source is display provenance, never an executable path or
-    authority claim."""
+    authority claim. binding is the engine's binding kind by its wire word and
+    binding_reason its recorded reason, projected from the provider's endpoint
+    description (engine.<id>.binding and engine.<id>.binding_reason) and shown
+    in the engine's Technical details; both are omitted when the provider
+    declared none."""
 
     id: str = ""
     name: str = ""
     version: str = ""
     source: str = ""
+    binding: str = ""
+    binding_reason: str = ""
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -377,7 +417,9 @@ class Family:
     it stands in for either way; components exists to say the family answers for
     a part, not a whole model, when that is what it is. title is the model
     catalogue's display name for the family, empty when none is known; it is
-    shown to people and never asked for."""
+    shown to people and never asked for. offered carries engine associations
+    from kept registry model offers for models the PC lacks, each with source
+    offer."""
 
     family: str = ""
     names: list[Alias] = dataclasses.field(default_factory=list)
@@ -386,6 +428,7 @@ class Family:
     components: list[Component] = dataclasses.field(default_factory=list)
     title: str = ""
     objects: list[ModelObject] = dataclasses.field(default_factory=list)
+    offered: list[ModelEngine] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -395,22 +438,48 @@ class ModelsSnapshot:
 
 
 @dataclasses.dataclass(kw_only=True)
+class ResidentModel:
+    """One model a host holds loaded now, as its host reports it. model is a name
+    in the host's resident list. cards are the abstraction.resource/table@1
+    resources the model occupies, card:<n>, one per card. bytes is the memory
+    the host reports the model holds. last_used is when a request last used it.
+    unload_at is when the host unloads it if nothing uses it: last_used plus the
+    holder's idle time for OA's model host, and the host's own expiry for any
+    other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+    the model and lent it to the engine, and engine when the engine read the
+    model file itself; load_reason is then the one-line reason the loan was not
+    made. Each host adapter fills what its host reports and omits the rest.
+    Display data; abstraction.resource/table@1 stays the authority for holds and
+    accounting."""
+
+    model: str = ""
+    cards: list[str] = dataclasses.field(default_factory=list)
+    bytes: int = 0
+    last_used: str = ""
+    unload_at: str = ""
+    loaded_by: str = ""
+    load_reason: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
 class HostState:
-    """domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-    itself, and each host that runtime reports, named <remote>/<host>, with
-    domain <remote>. The remote runtime's names, states and credential names are
-    its own; its credentials stay on it. profiles are what the host serves:
-    those its registration declares, or its wire's default (every seeded profile
-    for a host on this machine and openai-compatible, chat for another wire).
-    declared_by names what registered the host: operator for a person's
-    configuration, the product's name (ollama, lmstudio, docker-model-runner,
-    foundry-local) for a host that product's own record declared, or default for
-    a built-in address; it is omitted when unknown. A hosted host is a provider
-    endpoint reached over the network by its wire kind, one of wire_kinds or
-    <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-    service applies to its listing and requests; the snapshot carries the name
-    and never a header value. A listing the applier refuses reads up false with
-    why credential:<outcome>:<name>. A host on this machine omits all three."""
+    """residents details each resident model its host reports facts for: its cards,
+    size, last use and unload time. domain names the remote runtime a host
+    belongs to: an oa-remote@1 host lists itself, and each host that runtime
+    reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+    names, states and credential names are its own; its credentials stay on it.
+    profiles are what the host serves: those its registration declares, or its
+    wire's default (every seeded profile for a host on this machine and
+    openai-compatible, chat for another wire). declared_by names what registered
+    the host: operator for a person's configuration, the product's name (ollama,
+    lmstudio, docker-model-runner, foundry-local) for a host that product's own
+    record declared, or default for a built-in address; it is omitted when
+    unknown. A hosted host is a provider endpoint reached over the network by
+    its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+    abstraction.credentials entry the service applies to its listing and
+    requests; the snapshot carries the name and never a header value. A listing
+    the applier refuses reads up false with why credential:<outcome>:<name>. A
+    host on this machine omits all three."""
 
     host: str = ""
     base: str = ""
@@ -427,6 +496,7 @@ class HostState:
     domain: str = ""
     availability_cause: AvailabilityCause | None = None
     engines: list[Engine] = dataclasses.field(default_factory=list)
+    residents: list[ResidentModel] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -495,7 +565,9 @@ class Offer:
     none, none for a profile without a context window. input is context minus
     the request's reserve, 0 when nothing remains or context is 0. unknown names
     the aliases whose server reported no usable request limit, as
-    <server>/<name>. title is the family's display name as in Family."""
+    <server>/<name>. title is the family's display name as in Family. output is
+    the smallest output_length across the counted aliases that state one, 0 when
+    none does."""
 
     family: str = ""
     names: list[str] = dataclasses.field(default_factory=list)
@@ -505,6 +577,7 @@ class Offer:
     input: int = 0
     unknown: list[str] = dataclasses.field(default_factory=list)
     title: str = ""
+    output: int = 0
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -547,6 +620,18 @@ class ModalityPage:
 
 
 @dataclasses.dataclass(kw_only=True)
+class HostsObservation:
+    """Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+    the next cursor; an empty after answers changed at once with the current
+    cursor. Gap carries the supplied cursor; restart with an empty after.
+    Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+    the caller reads Hosts again."""
+
+    outcome: HostsObservationOutcome | None = None
+    next: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
 class _RouterModalitiesArguments:
     cursor: str = ""
     limit: int = 0
@@ -580,11 +665,18 @@ class _RouterObserveOfferArguments:
 
 
 @dataclasses.dataclass(kw_only=True)
+class _RouterObserveHostsArguments:
+    after: str = ""
+    wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
 class _ServiceFrame:
     version: int = 0
     service: str = ""
     method: str = ""
     arguments: bytes | str = ""
+    timeout_ms: int | None = None
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -630,6 +722,11 @@ class _RouterOfferResult:
 @dataclasses.dataclass(kw_only=True)
 class _RouterObserveOfferResult:
     value: OfferObservation = dataclasses.field(default_factory=OfferObservation)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _RouterObserveHostsResult:
+    value: HostsObservation = dataclasses.field(default_factory=HostsObservation)
 
 
 def _write_host_allowance(out, v, depth):
@@ -753,9 +850,52 @@ def _write_reasoning_support(out, v, depth):
     out += b"}"
 
 
+def _write_voice(out, v, depth):
+    if isinstance(v.id, str):
+        _size = len(v.id.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.name, str):
+        _size = len(v.name.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.languages, list):
+        _size = len(v.languages)
+        if _size > 16: raise Refusal("bad_value", 0)
+    if isinstance(v.languages, list):
+        for oa_element in v.languages:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 35: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "id")
+    out += b": "
+    _esc(out, v.id)
+    if v.name:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "name")
+        out += b": "
+        _esc(out, v.name)
+    if v.languages:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "languages")
+        out += b": "
+        _strs(out, v.languages, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_model_capabilities(out, v, depth):
     if v.tools is not None and type(v.tools) is not bool: raise Refusal("wrong_type", 0)
     if v.structured_output is not None and type(v.structured_output) is not bool: raise Refusal("wrong_type", 0)
+    if v.tools_strict is not None and type(v.tools_strict) is not bool: raise Refusal("wrong_type", 0)
+    if v.tools_required is not None and type(v.tools_required) is not bool: raise Refusal("wrong_type", 0)
+    if v.tools_parallel is not None and type(v.tools_parallel) is not bool: raise Refusal("wrong_type", 0)
     if isinstance(v.input, list):
         _size = len(v.input)
         if _size > 16: raise Refusal("bad_value", 0)
@@ -775,6 +915,9 @@ def _write_model_capabilities(out, v, depth):
     if isinstance(v.extensions, list):
         _size = len(v.extensions)
         if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.voices, list):
+        _size = len(v.voices)
+        if _size > 256: raise Refusal("bad_value", 0)
     out += b"{"
     first = True
     if v.input:
@@ -829,6 +972,42 @@ def _write_model_capabilities(out, v, depth):
         _esc(out, "extensions")
         out += b": "
         _strs(out, v.extensions, depth + 1)
+    if v.voices:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "voices")
+        out += b": "
+        _write_list(out, v.voices, depth + 1, _write_voice)
+    if v.tools_strict is not None:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "tools_strict")
+        out += b": "
+        out += b"true" if v.tools_strict else b"false"
+    if v.tools_required is not None:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "tools_required")
+        out += b": "
+        out += b"true" if v.tools_required else b"false"
+    if v.tools_parallel is not None:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "tools_parallel")
+        out += b": "
+        out += b"true" if v.tools_parallel else b"false"
     if not first:
         out += b"\n"
         _pad(out, depth)
@@ -836,6 +1015,8 @@ def _write_model_capabilities(out, v, depth):
 
 
 def _write_alias(out, v, depth):
+    if type(v.output_length) is not int: raise Refusal("wrong_type", 0)
+    if v.output_length < 0 or v.output_length > 9223372036854775807: raise Refusal("bad_value", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -902,6 +1083,13 @@ def _write_alias(out, v, depth):
         _esc(out, "capabilities")
         out += b": "
         _write_model_capabilities(out, v.capabilities, depth + 1)
+    if v.output_length != 0:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "output_length")
+        out += b": "
+        _num(out, v.output_length)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -945,6 +1133,12 @@ def _write_engine(out, v, depth):
     if isinstance(v.source, str):
         _size = len(v.source.encode("utf-8", "surrogatepass"))
         if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.binding, str):
+        _size = len(v.binding.encode("utf-8", "surrogatepass"))
+        if _size > 32: raise Refusal("bad_value", 0)
+    if isinstance(v.binding_reason, str):
+        _size = len(v.binding_reason.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -970,6 +1164,20 @@ def _write_engine(out, v, depth):
     _esc(out, "source")
     out += b": "
     _esc(out, v.source)
+    if v.binding:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "binding")
+        out += b": "
+        _esc(out, v.binding)
+    if v.binding_reason:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "binding_reason")
+        out += b": "
+        _esc(out, v.binding_reason)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1157,6 +1365,9 @@ def _write_family(out, v, depth):
     if isinstance(v.objects, list):
         _size = len(v.objects)
         if _size > 65536: raise Refusal("bad_value", 0)
+    if isinstance(v.offered, list):
+        _size = len(v.offered)
+        if _size > 65536: raise Refusal("bad_value", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1204,6 +1415,13 @@ def _write_family(out, v, depth):
         _esc(out, "objects")
         out += b": "
         _write_list(out, v.objects, depth + 1, _write_model_object)
+    if v.offered:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "offered")
+        out += b": "
+        _write_list(out, v.offered, depth + 1, _write_model_engine)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1227,10 +1445,84 @@ def _write_models_snapshot(out, v, depth):
     out += b"}"
 
 
+def _write_resident_model(out, v, depth):
+    if isinstance(v.model, str):
+        _size = len(v.model.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.cards, list):
+        _size = len(v.cards)
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.cards, list):
+        for oa_element in v.cards:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.loaded_by, str):
+        _size = len(v.loaded_by.encode("utf-8", "surrogatepass"))
+        if _size > 16: raise Refusal("bad_value", 0)
+    if isinstance(v.load_reason, str):
+        _size = len(v.load_reason.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "model")
+    out += b": "
+    _esc(out, v.model)
+    if v.cards:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "cards")
+        out += b": "
+        _strs(out, v.cards, depth + 1)
+    if v.bytes != 0:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "bytes")
+        out += b": "
+        _num(out, v.bytes)
+    if v.last_used:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "last_used")
+        out += b": "
+        _esc(out, _write_timestamp(v.last_used))
+    if v.unload_at:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "unload_at")
+        out += b": "
+        _esc(out, _write_timestamp(v.unload_at))
+    if v.loaded_by:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "loaded_by")
+        out += b": "
+        _esc(out, v.loaded_by)
+    if v.load_reason:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "load_reason")
+        out += b": "
+        _esc(out, v.load_reason)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_host_state(out, v, depth):
     if isinstance(v.engines, list):
         _size = len(v.engines)
         if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.residents, list):
+        _size = len(v.residents)
+        if _size > 256: raise Refusal("bad_value", 0)
     if v.availability_cause is not None:
         if not isinstance(v.availability_cause, str):
             raise Refusal("wrong_type", 0)
@@ -1332,6 +1624,13 @@ def _write_host_state(out, v, depth):
         _esc(out, "engines")
         out += b": "
         _write_list(out, v.engines, depth + 1, _write_engine)
+    if v.residents:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "residents")
+        out += b": "
+        _write_list(out, v.residents, depth + 1, _write_resident_model)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1541,6 +1840,8 @@ def _write_offer(out, v, depth):
     if isinstance(v.title, str):
         _size = len(v.title.encode("utf-8", "surrogatepass"))
         if _size > 128: raise Refusal("bad_value", 0)
+    if type(v.output) is not int: raise Refusal("wrong_type", 0)
+    if v.output < 0 or v.output > 9223372036854775807: raise Refusal("bad_value", 0)
     if not isinstance(v.context_source, str):
         raise Refusal("wrong_type", 0)
     out += b"{"
@@ -1593,6 +1894,13 @@ def _write_offer(out, v, depth):
         _esc(out, "title")
         out += b": "
         _esc(out, v.title)
+    if v.output != 0:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "output")
+        out += b": "
+        _num(out, v.output)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1702,6 +2010,29 @@ def _write_modality_page(out, v, depth):
     out += b"}"
 
 
+def _write_hosts_observation(out, v, depth):
+    if isinstance(v.next, str):
+        _size = len(v.next.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.next, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.next): raise Refusal("bad_value", 0)
+    _closed_enum(HostsObservationOutcome, v.outcome)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "next")
+    out += b": "
+    _esc(out, v.next)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_router_modalities_arguments(out, v, depth):
     if isinstance(v.cursor, str):
         _size = len(v.cursor.encode("utf-8", "surrogatepass"))
@@ -1798,7 +2129,33 @@ def _write_oa_router_observe_offer_arguments(out, v, depth):
     out += b"}"
 
 
+def _write_oa_router_observe_hosts_arguments(out, v, depth):
+    if isinstance(v.after, str):
+        _size = len(v.after.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.after, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise Refusal("bad_value", 0)
+    if type(v.wait_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "after")
+    out += b": "
+    _esc(out, v.after)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wait_ms")
+    out += b": "
+    _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_service_frame(out, v, depth):
+    if v.timeout_ms is not None and type(v.timeout_ms) is not int: raise Refusal("wrong_type", 0)
+    if v.timeout_ms is not None and not (-9223372036854775808 <= v.timeout_ms <= 9223372036854775807): raise Refusal("number_spelling", 0)
     out += b"{"
     out += b"\n"
     _pad(out, depth + 1)
@@ -1823,6 +2180,13 @@ def _write_oa_service_frame(out, v, depth):
     _esc(out, "arguments")
     out += b": "
     out += v.arguments.encode("utf-8") if isinstance(v.arguments, str) else v.arguments
+    if v.timeout_ms is not None:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "timeout_ms")
+        out += b": "
+        _num(out, v.timeout_ms)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -1949,6 +2313,18 @@ def _write_oa_router_observe_offer_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_offer_observation(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_router_observe_hosts_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_hosts_observation(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -2646,6 +3022,69 @@ def _read_reasoning_support(r):
     return v
 
 
+def _read_voice(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = Voice()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "id":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.id = r.string()
+            elif key == "name":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.name = r.string()
+            elif key == "languages":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.languages = r.str_list()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.id.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    _size = len(v.name.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    _size = len(v.languages)
+    if _size > 16: raise r.refuse("bad_value")
+    if isinstance(v.languages, list):
+        for oa_element in v.languages:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 35: raise r.refuse("bad_value")
+    return v
+
+
 def _read_model_capabilities(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -2696,6 +3135,26 @@ def _read_model_capabilities(r):
                     raise r.refuse("duplicate_field")
                 seen |= 32
                 v.extensions = r.str_list()
+            elif key == "voices":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.voices = _read_list(r, _read_voice)
+            elif key == "tools_strict":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.tools_strict = r.boolean()
+            elif key == "tools_required":
+                if seen & 256:
+                    raise r.refuse("duplicate_field")
+                seen |= 256
+                v.tools_required = r.boolean()
+            elif key == "tools_parallel":
+                if seen & 512:
+                    raise r.refuse("duplicate_field")
+                seen |= 512
+                v.tools_parallel = r.boolean()
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -2723,6 +3182,8 @@ def _read_model_capabilities(r):
             if _size < 1 or _size > 256: raise r.refuse("bad_value")
     _size = len(v.extensions)
     if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.voices)
+    if _size > 256: raise r.refuse("bad_value")
     return v
 
 
@@ -2796,6 +3257,11 @@ def _read_alias(r):
                     raise r.refuse("duplicate_field")
                 seen |= 512
                 v.capabilities = _read_model_capabilities(r)
+            elif key == "output_length":
+                if seen & 1024:
+                    raise r.refuse("duplicate_field")
+                seen |= 1024
+                v.output_length = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -2811,6 +3277,7 @@ def _read_alias(r):
     r.depth -= 1
     if seen & 15 != 15:
         raise r.refuse("missing_field")
+    if v.output_length < 0 or v.output_length > 9223372036854775807: raise r.refuse("bad_value")
     return v
 
 
@@ -2907,6 +3374,16 @@ def _read_engine(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.source = r.string()
+            elif key == "binding":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.binding = r.string()
+            elif key == "binding_reason":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.binding_reason = r.string()
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -2929,6 +3406,10 @@ def _read_engine(r):
     _size = len(v.version.encode("utf-8", "surrogatepass"))
     if _size > 256: raise r.refuse("bad_value")
     _size = len(v.source.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    _size = len(v.binding.encode("utf-8", "surrogatepass"))
+    if _size > 32: raise r.refuse("bad_value")
+    _size = len(v.binding_reason.encode("utf-8", "surrogatepass"))
     if _size > 256: raise r.refuse("bad_value")
     return v
 
@@ -3186,6 +3667,11 @@ def _read_family(r):
                     raise r.refuse("duplicate_field")
                 seen |= 64
                 v.objects = _read_list(r, _read_model_object)
+            elif key == "offered":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.offered = _read_list(r, _read_model_engine)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -3204,6 +3690,8 @@ def _read_family(r):
     _size = len(v.title.encode("utf-8", "surrogatepass"))
     if _size > 128: raise r.refuse("bad_value")
     _size = len(v.objects)
+    if _size > 65536: raise r.refuse("bad_value")
+    _size = len(v.offered)
     if _size > 65536: raise r.refuse("bad_value")
     return v
 
@@ -3253,6 +3741,91 @@ def _read_models_snapshot(r):
     r.depth -= 1
     if seen & 3 != 3:
         raise r.refuse("missing_field")
+    return v
+
+
+def _read_resident_model(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = ResidentModel()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "model":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.model = r.string()
+            elif key == "cards":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.cards = r.str_list()
+            elif key == "bytes":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.bytes = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "last_used":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.last_used = _read_timestamp(r)
+            elif key == "unload_at":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.unload_at = _read_timestamp(r)
+            elif key == "loaded_by":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.loaded_by = r.string()
+            elif key == "load_reason":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.load_reason = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.model.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    _size = len(v.cards)
+    if _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.cards, list):
+        for oa_element in v.cards:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    _size = len(v.loaded_by.encode("utf-8", "surrogatepass"))
+    if _size > 16: raise r.refuse("bad_value")
+    _size = len(v.load_reason.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
     return v
 
 
@@ -3351,6 +3924,11 @@ def _read_host_state(r):
                     raise r.refuse("duplicate_field")
                 seen |= 16384
                 v.engines = _read_list(r, _read_engine)
+            elif key == "residents":
+                if seen & 32768:
+                    raise r.refuse("duplicate_field")
+                seen |= 32768
+                v.residents = _read_list(r, _read_resident_model)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -3368,6 +3946,8 @@ def _read_host_state(r):
         raise r.refuse("missing_field")
     _size = len(v.engines)
     if _size > 64: raise r.refuse("bad_value")
+    _size = len(v.residents)
+    if _size > 256: raise r.refuse("bad_value")
     if v.availability_cause is not None:
         v.availability_cause = _open_enum(AvailabilityCause, v.availability_cause)
     return v
@@ -3763,6 +4343,11 @@ def _read_offer(r):
                     raise r.refuse("duplicate_field")
                 seen |= 128
                 v.title = r.string()
+            elif key == "output":
+                if seen & 256:
+                    raise r.refuse("duplicate_field")
+                seen |= 256
+                v.output = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -3780,6 +4365,7 @@ def _read_offer(r):
         raise r.refuse("missing_field")
     _size = len(v.title.encode("utf-8", "surrogatepass"))
     if _size > 128: raise r.refuse("bad_value")
+    if v.output < 0 or v.output > 9223372036854775807: raise r.refuse("bad_value")
     v.context_source = _open_enum(ContextSource, v.context_source)
     return v
 
@@ -3972,6 +4558,61 @@ def _read_modality_page(r):
     if _size > 256: raise r.refuse("bad_value")
     try:
         v.outcome = ModalityOutcome(v.outcome)
+    except ValueError:
+        raise r.refuse("bad_enum") from None
+    return v
+
+
+def _read_hosts_observation(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = HostsObservation()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "next":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.next = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.next.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.next): raise r.refuse("bad_value")
+    try:
+        v.outcome = HostsObservationOutcome(v.outcome)
     except ValueError:
         raise r.refuse("bad_enum") from None
     return v
@@ -4230,6 +4871,54 @@ def _read_oa_router_observe_offer_arguments(r):
     return v
 
 
+def _read_oa_router_observe_hosts_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RouterObserveHostsArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "after":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.after = r.string()
+            elif key == "wait_ms":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.wait_ms = r.integer(-9223372036854775808, 9223372036854775807)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.after.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise r.refuse("bad_value")
+    if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
 def _read_oa_service_frame(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -4269,6 +4958,11 @@ def _read_oa_service_frame(r):
                     raise r.refuse("duplicate_field")
                 seen |= 8
                 v.arguments = r.raw_value()
+            elif key == "timeout_ms":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.timeout_ms = r.integer(-9223372036854775808, 9223372036854775807)
             else:
                 raise r.refuse("unknown_field")
             r.ws()
@@ -4621,6 +5315,45 @@ def _read_oa_router_observe_offer_result(r):
     return v
 
 
+def _read_oa_router_observe_hosts_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _RouterObserveHostsResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_hosts_observation(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -4637,6 +5370,7 @@ _JSON_RECORDS = {
     Caller: (_write_caller, _read_caller),
     Observation: (_write_observation, _read_observation),
     ReasoningSupport: (_write_reasoning_support, _read_reasoning_support),
+    Voice: (_write_voice, _read_voice),
     ModelCapabilities: (_write_model_capabilities, _read_model_capabilities),
     Alias: (_write_alias, _read_alias),
     Component: (_write_component, _read_component),
@@ -4645,6 +5379,7 @@ _JSON_RECORDS = {
     ModelObject: (_write_model_object, _read_model_object),
     Family: (_write_family, _read_family),
     ModelsSnapshot: (_write_models_snapshot, _read_models_snapshot),
+    ResidentModel: (_write_resident_model, _read_resident_model),
     HostState: (_write_host_state, _read_host_state),
     Ask: (_write_ask, _read_ask),
     HostsSnapshot: (_write_hosts_snapshot, _read_hosts_snapshot),
@@ -4655,6 +5390,7 @@ _JSON_RECORDS = {
     OfferSnapshot: (_write_offer_snapshot, _read_offer_snapshot),
     OfferObservation: (_write_offer_observation, _read_offer_observation),
     ModalityPage: (_write_modality_page, _read_modality_page),
+    HostsObservation: (_write_hosts_observation, _read_hosts_observation),
 }
 
 
@@ -4722,11 +5458,30 @@ def _service_encode(encoder, value, depth):
     return bytes(out)
 
 
-def _service_request(service, method, arguments):
-    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments)
+def _service_payload(frame):
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value
+
+
+def _service_request(service, method, arguments, timeout_ms=None):
+    v = _ServiceFrame(version=1, service=service, method=method, arguments=arguments, timeout_ms=timeout_ms)
     frame = _service_encode(_write_oa_service_frame, v, 0)
     _service_decode(_read_oa_service_frame, frame)
     return frame
+
+
+def _service_exchange(transport, service, method, arguments):
+    frame = _service_request(service, method, arguments)
+    exchange = getattr(transport, "_exchange_frame_timed", None)
+    if exchange is None:
+        return transport.exchange_frame(frame)
+    timed = _service_request(service, method, arguments, timeout_ms=0)
+    # The encoder writes timeout_ms last. Split its known final zero only.
+    if not timed.endswith(b'"timeout_ms": 0\n}'):
+        raise Refusal("missing_field", 0)
+    return exchange(frame, timed[:-3], timed[-2:])
 
 
 def _service_check(kind, value, depth=0):
@@ -4795,37 +5550,215 @@ def _service_response(frame, service, method):
         raise ServiceError(error.code, error.message)
     return reply.payload
 
+
+import contextvars as _contextvars
+
+
+class CallContext:
+    """The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5).
+
+    deadline is a time.monotonic() value, the caller's remaining time the frame
+    carried as timeout_ms, or None when it carried none. closed is a
+    threading.Event the receiver sets when the caller's connection closes."""
+
+    def __init__(self, deadline=None, closed=None):
+        import threading
+        self.deadline = deadline
+        self.closed = closed if closed is not None else threading.Event()
+
+    def remaining(self):
+        """Seconds until the deadline, never below zero, or None without one."""
+        if self.deadline is None:
+            return None
+        import time
+        return max(0.0, self.deadline - time.monotonic())
+
+    def done(self):
+        """Whether the caller's deadline passed or its connection closed."""
+        left = self.remaining()
+        return self.closed.is_set() or (left is not None and left <= 0)
+
+    def wait(self, timeout=None):
+        """Blocks until done() or timeout seconds pass, and answers done()."""
+        import threading
+        left = self.remaining()
+        if left is not None and (timeout is None or left < timeout):
+            timeout = left
+        if timeout is not None:
+            timeout = min(timeout, threading.TIMEOUT_MAX)
+        self.closed.wait(timeout)
+        return self.done()
+
+
+_CALL = _contextvars.ContextVar("call")
+
+
+def call_context():
+    """The CallContext of the handler call running now; outside one, a context
+    with no deadline that never closes."""
+    return _CALL.get(None) or CallContext()
+
+
+def _call_context(request, closed):
+    # A timeout_ms above 100 years reads as absent (abstraction-ipc IPC-A1).
+    deadline = None
+    if request.timeout_ms is not None and request.timeout_ms <= 100 * 365 * 24 * 3600 * 1000:
+        import time
+        deadline = time.monotonic() + max(0, request.timeout_ms) / 1000.0
+    return CallContext(deadline, closed)
+
+
+def _service_reply(request, payload, error=None):
+    # The reply to request: payload on success, else error's code. Even an
+    # error's diagnostic is validated before it reaches the wire.
+    reply = _ServiceReply(version=1, service=request.service, method=request.method,
+                          ok=error is None, payload=payload)
+    if error is not None:
+        if isinstance(error, ServiceError):
+            if error.code:
+                failure = _ServiceError(code=error.code, message=error.message or "")
+            else:
+                failure = _ServiceError(code="internal", message="handler failed")
+        elif isinstance(error, Refusal):
+            failure = _ServiceError(code=error.word)
+        else:
+            failure = _ServiceError(code=error.code)
+        reply.payload = _service_encode(_write_oa_service_error, failure, 1)
+    frame = _service_encode(_write_oa_service_reply, reply, 0)
+    _service_decode(_read_oa_service_reply, frame)
+    return frame
+
+
+def _service_result(cls, writer, reader, kind, result):
+    # A handler's result as the reply payload; a result the contract refuses
+    # reads invalid_result.
+    try:
+        if kind is None:
+            value = cls()
+        else:
+            _service_check(kind, result)
+            value = cls(value=result)
+        payload = _service_encode(writer, value, 1)
+        _service_decode(reader, payload, 1)
+    except Exception:
+        raise ServiceError("invalid_result", "") from None
+    return payload
+
+
+def _handler_failed(service, method):
+    # The reply stays internal; the exception goes to standard error,
+    # which the runtime keeps as the process log.
+    import sys
+    import traceback
+    try:
+        sys.stderr.write("%s %s: handler failed\n%s" % (service, method, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def _describe_endpoint(request, program, version, services):
+    if request.method != "Describe":
+        return _service_reply(request, "", DispatchError("unknown_method"))
+    arguments = request.arguments.encode("utf-8") if isinstance(request.arguments, str) else bytes(request.arguments)
+    inner = arguments.strip(bytes(_WS))
+    if inner[:1] != b"{" or inner[-1:] != b"}" or inner[1:-1].strip(bytes(_WS)):
+        return _service_reply(request, "", Refusal("unknown_field", 0))
+    out = bytearray(b'{"value":{"outcome":"described","program":')
+    _esc(out, program)
+    out += b',"version":'
+    _esc(out, version)
+    out += b',"services":['
+    for i, service in enumerate(services):
+        contract, ready, why = service.describe_service()
+        guarantees, capabilities = service.describe_service_metadata()
+        if i:
+            out += b","
+        out += b'{"contract":'
+        _esc(out, contract)
+        out += b',"readiness":"ready","why":' if ready else b',"readiness":"not_ready","why":'
+        _esc(out, "" if ready else why)
+        out += b',"guarantees":['
+        for j, guarantee in enumerate(guarantees or []):
+            if j:
+                out += b","
+            _esc(out, guarantee)
+        out += b'],"capabilities":{'
+        for j, key in enumerate(sorted(capabilities or {}, key=lambda k: k.encode("utf-8"))):
+            if j:
+                out += b","
+            _esc(out, key)
+            out += b":"
+            _esc(out, capabilities[key])
+        out += b"}}"
+    out += b"]}}"
+    return _service_reply(request, bytes(out))
+
+
+def serve_endpoint(frame, program, version, *services, closed=None):
+    """Answer one request-response frame for an endpoint hosting services,
+    each a generated dispatcher of any package. An abstraction.facade/endpoint@1
+    Describe frame lists them in the order given, with program and version as
+    the provider's own display name and version, never authority. Any other
+    frame goes to the dispatcher of the service it names; a frame naming none
+    reads unknown_service, and a service that takes only one-way frames reads
+    wrong_mode. A malformed envelope raises Refusal or DispatchError. closed,
+    a threading.Event the receiver sets when the caller's connection closes,
+    reaches each dispatcher that takes it (CallContext)."""
+    request = _service_payload(frame)
+    if request.service == "abstraction.facade/endpoint@1":
+        return _describe_endpoint(request, program, version, services)
+    for service in services:
+        if service.service_contract() != request.service:
+            continue
+        exchange = getattr(service, "exchange_frame", None)
+        if exchange is None:
+            return _service_reply(request, "", DispatchError("wrong_mode"))
+        if closed is not None:
+            import inspect
+            try:
+                takes = "closed" in inspect.signature(exchange).parameters
+            except (TypeError, ValueError):
+                takes = False
+            if takes:
+                return exchange(frame, closed=closed)
+        return exchange(frame)
+    return _service_reply(request, "", DispatchError("unknown_service"))
+
 _SERVICE_RECORDS = {
     "HostAllowance": (HostAllowance, [("hosts", "list<string>", "never"), ]),
     "PickRequest": (PickRequest, [("model", "string", "never"), ("fresh", "bool", "never"), ("allowed", "HostAllowance", "absent"), ("profile", "string", "zero"), ]),
     "Caller": (Caller, [("user_description", "string", "never"), ("path_description", "string", "never"), ]),
     "Observation": (Observation, [("caller", "Caller", "never"), ("took_ms", "i64", "never"), ("cache_age_ms", "i64", "never"), ]),
     "ReasoningSupport": (ReasoningSupport, [("efforts", "list<enum>", "never"), ("budget", "bool", "zero"), ("default_effort", "enum", "absent"), ]),
-    "ModelCapabilities": (ModelCapabilities, [("input", "list<string>", "zero"), ("output", "list<string>", "zero"), ("tools", "bool", "absent"), ("structured_output", "bool", "absent"), ("reasoning", "ReasoningSupport", "absent"), ("extensions", "list<string>", "zero"), ]),
-    "Alias": (Alias, [("host", "string", "never"), ("name", "string", "never"), ("resident", "bool", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("profiles", "list<string>", "zero"), ("held_in", "list<string>", "zero"), ("context_length", "i64", "zero"), ("effective_context_length", "i64", "zero"), ("capabilities", "ModelCapabilities", "absent"), ]),
+    "Voice": (Voice, [("id", "string", "never"), ("name", "string", "zero"), ("languages", "list<string>", "zero"), ]),
+    "ModelCapabilities": (ModelCapabilities, [("input", "list<string>", "zero"), ("output", "list<string>", "zero"), ("tools", "bool", "absent"), ("structured_output", "bool", "absent"), ("reasoning", "ReasoningSupport", "absent"), ("extensions", "list<string>", "zero"), ("voices", "list<Voice>", "zero"), ("tools_strict", "bool", "absent"), ("tools_required", "bool", "absent"), ("tools_parallel", "bool", "absent"), ]),
+    "Alias": (Alias, [("host", "string", "never"), ("name", "string", "never"), ("resident", "bool", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("profiles", "list<string>", "zero"), ("held_in", "list<string>", "zero"), ("context_length", "i64", "zero"), ("effective_context_length", "i64", "zero"), ("capabilities", "ModelCapabilities", "absent"), ("output_length", "i64", "zero"), ]),
     "Component": (Component, [("store", "string", "never"), ("role", "string", "never"), ("name", "string", "zero"), ]),
-    "Engine": (Engine, [("id", "string", "never"), ("name", "string", "never"), ("version", "string", "zero"), ("source", "string", "never"), ]),
+    "Engine": (Engine, [("id", "string", "never"), ("name", "string", "never"), ("version", "string", "zero"), ("source", "string", "never"), ("binding", "string", "zero"), ("binding_reason", "string", "zero"), ]),
     "ModelEngine": (ModelEngine, [("host", "string", "never"), ("model", "string", "never"), ("engine", "string", "never"), ("profiles", "list<string>", "never"), ("source", "string", "never"), ("role", "string", "zero"), ]),
     "ModelObject": (ModelObject, [("domain", "string", "never"), ("store", "string", "never"), ("name", "string", "never"), ("object", "string", "zero"), ("digest", "string", "zero"), ("format", "string", "zero"), ("architecture", "string", "zero"), ("role", "string", "zero"), ("engines", "list<ModelEngine>", "never"), ("cause", "enum", "never"), ("why", "string", "never"), ]),
-    "Family": (Family, [("family", "string", "never"), ("names", "list<Alias>", "never"), ("held_in", "list<string>", "zero"), ("family_source", "string", "zero"), ("components", "list<Component>", "zero"), ("title", "string", "zero"), ("objects", "list<ModelObject>", "zero"), ]),
+    "Family": (Family, [("family", "string", "never"), ("names", "list<Alias>", "never"), ("held_in", "list<string>", "zero"), ("family_source", "string", "zero"), ("components", "list<Component>", "zero"), ("title", "string", "zero"), ("objects", "list<ModelObject>", "zero"), ("offered", "list<ModelEngine>", "zero"), ]),
     "ModelsSnapshot": (ModelsSnapshot, [("observation", "Observation", "never"), ("models", "list<Family>", "never"), ]),
-    "HostState": (HostState, [("host", "string", "never"), ("base", "string", "never"), ("up", "bool", "never"), ("why", "string", "never"), ("installed", "i64", "never"), ("resident", "list<string>", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("wire", "string", "zero"), ("credential", "string", "zero"), ("declared_by", "string", "zero"), ("profiles", "list<string>", "zero"), ("domain", "string", "zero"), ("availability_cause", "enum", "absent"), ("engines", "list<Engine>", "zero"), ]),
+    "ResidentModel": (ResidentModel, [("model", "string", "never"), ("cards", "list<string>", "zero"), ("bytes", "i64", "zero"), ("last_used", "string", "zero"), ("unload_at", "string", "zero"), ("loaded_by", "string", "zero"), ("load_reason", "string", "zero"), ]),
+    "HostState": (HostState, [("host", "string", "never"), ("base", "string", "never"), ("up", "bool", "never"), ("why", "string", "never"), ("installed", "i64", "never"), ("resident", "list<string>", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("wire", "string", "zero"), ("credential", "string", "zero"), ("declared_by", "string", "zero"), ("profiles", "list<string>", "zero"), ("domain", "string", "zero"), ("availability_cause", "enum", "absent"), ("engines", "list<Engine>", "zero"), ("residents", "list<ResidentModel>", "zero"), ]),
     "Ask": (Ask, [("at", "string", "never"), ("caller", "string", "never"), ("user", "string", "never"), ("model", "string", "never"), ("family", "string", "never"), ("verdict", "string", "never"), ("host", "string", "never"), ]),
     "HostsSnapshot": (HostsSnapshot, [("observation", "Observation", "never"), ("hosts", "list<HostState>", "never"), ("doubled", "list<string>", "never"), ("asked", "list<Ask>", "never"), ]),
     "Decision": (Decision, [("asked", "string", "never"), ("family", "string", "never"), ("verdict", "string", "never"), ("host", "string", "never"), ("model", "string", "never"), ("endpoint", "string", "never"), ("installed_on", "list<string>", "never"), ("authorised", "HostAllowance", "absent"), ("withheld", "list<string>", "never"), ("loads", "i64", "never"), ("why", "string", "never"), ]),
     "PickResult": (PickResult, [("observation", "Observation", "never"), ("decision", "Decision", "never"), ]),
     "OfferRequest": (OfferRequest, [("profile", "string", "never"), ("placement", "enum", "never"), ("reserve", "i64", "never"), ("fresh", "bool", "never"), ]),
-    "Offer": (Offer, [("family", "string", "never"), ("names", "list<string>", "never"), ("servers", "list<string>", "never"), ("context", "i64", "never"), ("context_source", "enum", "never"), ("input", "i64", "never"), ("unknown", "list<string>", "zero"), ("title", "string", "zero"), ]),
+    "Offer": (Offer, [("family", "string", "never"), ("names", "list<string>", "never"), ("servers", "list<string>", "never"), ("context", "i64", "never"), ("context_source", "enum", "never"), ("input", "i64", "never"), ("unknown", "list<string>", "zero"), ("title", "string", "zero"), ("output", "i64", "zero"), ]),
     "OfferSnapshot": (OfferSnapshot, [("observation", "Observation", "never"), ("offers", "list<Offer>", "never"), ("outcome", "enum", "never"), ]),
     "OfferObservation": (OfferObservation, [("observation", "Observation", "never"), ("offers", "list<Offer>", "never"), ("outcome", "enum", "never"), ("cursor", "string", "never"), ]),
     "ModalityPage": (ModalityPage, [("outcome", "enum", "never"), ("modalities", "list<string>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
+    "HostsObservation": (HostsObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ]),
     "OARouterModalitiesArguments": (_RouterModalitiesArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
     "OARouterModelsArguments": (_RouterModelsArguments, [("fresh", "bool", "never"), ]),
     "OARouterHostsArguments": (_RouterHostsArguments, [("fresh", "bool", "never"), ]),
     "OARouterPickArguments": (_RouterPickArguments, [("request", "PickRequest", "never"), ]),
     "OARouterOfferArguments": (_RouterOfferArguments, [("request", "OfferRequest", "never"), ]),
     "OARouterObserveOfferArguments": (_RouterObserveOfferArguments, [("request", "OfferRequest", "never"), ("cursor", "string", "never"), ("wait_ms", "i64", "never"), ]),
-    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ]),
+    "OARouterObserveHostsArguments": (_RouterObserveHostsArguments, [("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
+    "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
     "OARouterModalitiesResult": (_RouterModalitiesResult, [("value", "ModalityPage", "never"), ]),
@@ -4834,6 +5767,7 @@ _SERVICE_RECORDS = {
     "OARouterPickResult": (_RouterPickResult, [("value", "PickResult", "never"), ]),
     "OARouterOfferResult": (_RouterOfferResult, [("value", "OfferSnapshot", "never"), ]),
     "OARouterObserveOfferResult": (_RouterObserveOfferResult, [("value", "OfferObservation", "never"), ]),
+    "OARouterObserveHostsResult": (_RouterObserveHostsResult, [("value", "HostsObservation", "never"), ]),
 }
 
 
@@ -4882,6 +5816,16 @@ class Router:
         (ROUTE-A2); rules in ROUTE-D11."""
         raise NotImplementedError
 
+    def observe_hosts(self, after: str, wait_ms: int) -> HostsObservation:
+        """Wait up to wait_ms milliseconds for anything Hosts would answer
+        differently: the router's survey results and declaration and pairing
+        changes, the inputs ObserveOffer follows, and each routing decision,
+        which Hosts answers in its asked audit (ROUTE-D17). It never starts a
+        survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after
+        every read and wake. Runtime restart or a foreign caller cursor gives
+        gap. An earlier router@1 answers unknown_method."""
+        raise NotImplementedError
+
 
 class RouterClient(Router):
     """Calls abstraction.router/router@1 through a transport that exchanges frames."""
@@ -4897,8 +5841,7 @@ class RouterClient(Router):
         _args.limit = limit
         _arguments = _service_encode(_write_oa_router_modalities_arguments, _args, 1)
         _service_decode(_read_oa_router_modalities_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "Modalities", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "Modalities")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "Modalities", _arguments), "abstraction.router/router@1", "Modalities")
         _result = _service_decode(_read_oa_router_modalities_result, _payload, 1)
         return _result.value
 
@@ -4908,8 +5851,7 @@ class RouterClient(Router):
         _args.fresh = fresh
         _arguments = _service_encode(_write_oa_router_models_arguments, _args, 1)
         _service_decode(_read_oa_router_models_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "Models", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "Models")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "Models", _arguments), "abstraction.router/router@1", "Models")
         _result = _service_decode(_read_oa_router_models_result, _payload, 1)
         return _result.value
 
@@ -4919,8 +5861,7 @@ class RouterClient(Router):
         _args.fresh = fresh
         _arguments = _service_encode(_write_oa_router_hosts_arguments, _args, 1)
         _service_decode(_read_oa_router_hosts_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "Hosts", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "Hosts")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "Hosts", _arguments), "abstraction.router/router@1", "Hosts")
         _result = _service_decode(_read_oa_router_hosts_result, _payload, 1)
         return _result.value
 
@@ -4930,8 +5871,7 @@ class RouterClient(Router):
         _args.request = request
         _arguments = _service_encode(_write_oa_router_pick_arguments, _args, 1)
         _service_decode(_read_oa_router_pick_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "Pick", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "Pick")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "Pick", _arguments), "abstraction.router/router@1", "Pick")
         _result = _service_decode(_read_oa_router_pick_result, _payload, 1)
         return _result.value
 
@@ -4941,8 +5881,7 @@ class RouterClient(Router):
         _args.request = request
         _arguments = _service_encode(_write_oa_router_offer_arguments, _args, 1)
         _service_decode(_read_oa_router_offer_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "Offer", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "Offer")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "Offer", _arguments), "abstraction.router/router@1", "Offer")
         _result = _service_decode(_read_oa_router_offer_result, _payload, 1)
         return _result.value
 
@@ -4956,7 +5895,199 @@ class RouterClient(Router):
         _args.wait_ms = wait_ms
         _arguments = _service_encode(_write_oa_router_observe_offer_arguments, _args, 1)
         _service_decode(_read_oa_router_observe_offer_arguments, _arguments, 1)
-        _request = _service_request("abstraction.router/router@1", "ObserveOffer", _arguments)
-        _payload = _service_response(self._transport.exchange_frame(_request), "abstraction.router/router@1", "ObserveOffer")
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "ObserveOffer", _arguments), "abstraction.router/router@1", "ObserveOffer")
         _result = _service_decode(_read_oa_router_observe_offer_result, _payload, 1)
         return _result.value
+
+    def observe_hosts(self, after: str, wait_ms: int) -> HostsObservation:
+        _service_check("string", after)
+        _service_check("i64", wait_ms)
+        _args = _RouterObserveHostsArguments()
+        _args.after = after
+        _args.wait_ms = wait_ms
+        _arguments = _service_encode(_write_oa_router_observe_hosts_arguments, _args, 1)
+        _service_decode(_read_oa_router_observe_hosts_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/router@1", "ObserveHosts", _arguments), "abstraction.router/router@1", "ObserveHosts")
+        _result = _service_decode(_read_oa_router_observe_hosts_result, _payload, 1)
+        return _result.value
+
+    def observe_hosts_pages(self, after: str, wait_ms: int):
+        if type(wait_ms) is not int or not 0 <= wait_ms <= 30000:
+            raise ValueError("observe wait_ms is 0..30000")
+        _observe_client = self
+        class _ObservePages:
+            def __iter__(self): return self
+            def __next__(self):
+                nonlocal after
+                _observe_page = _observe_client.observe_hosts(after, wait_ms)
+                after = _observe_page.next
+                return _observe_page
+        return _ObservePages()
+
+
+class RouterDispatcher:
+    """Answers abstraction.router/router@1 frames with handler, an object with Router's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.router/router@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.router/router@1", True, ""
+        ok, why = ready()
+        return "abstraction.router/router@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.router/router@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Modalities":
+            raise DispatchError("wrong_mode")
+        if request.method == "Models":
+            raise DispatchError("wrong_mode")
+        if request.method == "Hosts":
+            raise DispatchError("wrong_mode")
+        if request.method == "Pick":
+            raise DispatchError("wrong_mode")
+        if request.method == "Offer":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveOffer":
+            raise DispatchError("wrong_mode")
+        if request.method == "ObserveHosts":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.router/router@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Modalities":
+                args = _service_decode(_read_oa_router_modalities_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_modalities(args))
+            if request.method == "Models":
+                args = _service_decode(_read_oa_router_models_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_models(args))
+            if request.method == "Hosts":
+                args = _service_decode(_read_oa_router_hosts_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_hosts(args))
+            if request.method == "Pick":
+                args = _service_decode(_read_oa_router_pick_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_pick(args))
+            if request.method == "Offer":
+                args = _service_decode(_read_oa_router_offer_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_offer(args))
+            if request.method == "ObserveOffer":
+                args = _service_decode(_read_oa_router_observe_offer_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_offer(args))
+            if request.method == "ObserveHosts":
+                args = _service_decode(_read_oa_router_observe_hosts_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_observe_hosts(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_modalities(self, args):
+        try:
+            result = self.handler.modalities(args.cursor, args.limit)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "Modalities")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterModalitiesResult, _write_oa_router_modalities_result, _read_oa_router_modalities_result, "ModalityPage", result)
+        return payload
+
+    def _invoke_models(self, args):
+        try:
+            result = self.handler.models(args.fresh)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "Models")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterModelsResult, _write_oa_router_models_result, _read_oa_router_models_result, "ModelsSnapshot", result)
+        return payload
+
+    def _invoke_hosts(self, args):
+        try:
+            result = self.handler.hosts(args.fresh)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "Hosts")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterHostsResult, _write_oa_router_hosts_result, _read_oa_router_hosts_result, "HostsSnapshot", result)
+        return payload
+
+    def _invoke_pick(self, args):
+        try:
+            result = self.handler.pick(args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "Pick")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterPickResult, _write_oa_router_pick_result, _read_oa_router_pick_result, "PickResult", result)
+        return payload
+
+    def _invoke_offer(self, args):
+        try:
+            result = self.handler.offer(args.request)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "Offer")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterOfferResult, _write_oa_router_offer_result, _read_oa_router_offer_result, "OfferSnapshot", result)
+        return payload
+
+    def _invoke_observe_offer(self, args):
+        try:
+            result = self.handler.observe_offer(args.request, args.cursor, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "ObserveOffer")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterObserveOfferResult, _write_oa_router_observe_offer_result, _read_oa_router_observe_offer_result, "OfferObservation", result)
+        return payload
+
+    def _invoke_observe_hosts(self, args):
+        try:
+            result = self.handler.observe_hosts(args.after, args.wait_ms)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/router@1", "ObserveHosts")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_RouterObserveHostsResult, _write_oa_router_observe_hosts_result, _read_oa_router_observe_hosts_result, "HostsObservation", result)
+        return payload

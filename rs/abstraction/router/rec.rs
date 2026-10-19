@@ -297,6 +297,65 @@ impl ::std::cmp::PartialEq<&str> for ModalityOutcome {
     }
 }
 
+/// The closed vocabulary HostsObservationOutcome. A reader refuses a name it does not list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum HostsObservationOutcome {
+    Changed,
+    Unchanged,
+    Gap,
+    Forbidden,
+    Unavailable,
+    Invalid,
+}
+
+impl HostsObservationOutcome {
+    /// Every member, in declaration order.
+    pub const ALL: [Self; 6] = [Self::Changed, Self::Unchanged, Self::Gap, Self::Forbidden, Self::Unavailable, Self::Invalid];
+
+    /// The member's name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::Gap => "gap",
+            Self::Forbidden => "forbidden",
+            Self::Unavailable => "unavailable",
+            Self::Invalid => "invalid",
+        }
+    }
+
+    /// The member a wire name spells, or `None` for a name this vocabulary refuses.
+    pub fn from_wire(name: &str) -> ::std::option::Option<Self> {
+        match name {
+            "changed" => Some(Self::Changed),
+            "unchanged" => Some(Self::Unchanged),
+            "gap" => Some(Self::Gap),
+            "forbidden" => Some(Self::Forbidden),
+            "unavailable" => Some(Self::Unavailable),
+            "invalid" => Some(Self::Invalid),
+            _ => None,
+        }
+    }
+}
+
+impl ::std::fmt::Display for HostsObservationOutcome {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ::std::cmp::PartialEq<str> for HostsObservationOutcome {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl ::std::cmp::PartialEq<&str> for HostsObservationOutcome {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -369,13 +428,29 @@ pub struct ReasoningSupport {
     pub default_effort: ::std::option::Option<::std::string::String>,
 }
 
+/// One voice a speech alias speaks. id is what abstraction.inference/speech@1
+/// SpeechRequest voice takes for this alias. name is its display name, empty
+/// when the provider states none. languages are the BCP 47 tags it speaks, in
+/// the provider's order; empty when unstated. Display data; it grants nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Voice {
+    pub id: ::std::string::String,
+    pub name: ::std::string::String,
+    pub languages: ::std::vec::Vec<::std::string::String>,
+}
+
 /// What one alias on its host takes and gives: input and output modalities
 /// (text, image, audio, video), tool calls, structured output, its reasoning
-/// controls and the chat@3 extension names it supports. Sources in order: the
-/// catalogue entry for the model, then the engine's own facts (a loaded vision
-/// projector, the chat template's tool section), then the hosted provider's
-/// model listing. A fact no source states is absent, never guessed. Display
-/// data; it grants nothing.
+/// controls, the chat@3 extension names it supports and, for a speech alias,
+/// the voices it speaks. tools_strict is true when it holds a tool's arguments
+/// to that tool's schema for a strict tool, tools_required when it honours a
+/// required or named tool choice, and tools_parallel when it takes parallel
+/// tool calls; abstraction.inference/chat@3 passes each of these to a model
+/// that states it and refuses it otherwise. Sources in order: the catalogue
+/// entry for the model, then the engine's own facts (a loaded vision projector,
+/// the chat template's tool section), then the hosted provider's model listing.
+/// A fact no source states is absent, never guessed. Display data; it grants
+/// nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModelCapabilities {
     pub input: ::std::vec::Vec<::std::string::String>,
@@ -384,6 +459,10 @@ pub struct ModelCapabilities {
     pub structured_output: ::std::option::Option<bool>,
     pub reasoning: ::std::option::Option<ReasoningSupport>,
     pub extensions: ::std::vec::Vec<::std::string::String>,
+    pub voices: ::std::vec::Vec<Voice>,
+    pub tools_strict: ::std::option::Option<bool>,
+    pub tools_required: ::std::option::Option<bool>,
+    pub tools_parallel: ::std::option::Option<bool>,
 }
 
 /// [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
@@ -401,6 +480,9 @@ pub struct ModelCapabilities {
 /// limit the host currently reports: the loaded value when the model is
 /// resident, otherwise its configured value when the host reports one; zero
 /// when unknown. A nonpositive or contradictory effective value is omitted.
+/// output_length is the output token limit the host's model listing or the
+/// engine package's profile key output states for this alias, the listing
+/// first; zero when neither states one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Alias {
     pub host: ::std::string::String,
@@ -413,6 +495,7 @@ pub struct Alias {
     pub context_length: i64,
     pub effective_context_length: i64,
     pub capabilities: ::std::option::Option<ModelCapabilities>,
+    pub output_length: i64,
 }
 
 /// One [role-bearing
@@ -433,13 +516,19 @@ pub struct Component {
 /// The provider's selected program loading weights (vocabulary D12), identified
 /// within its host and registration generation. Version is omitted when
 /// unreported. Source is display provenance, never an executable path or
-/// authority claim.
+/// authority claim. binding is the engine's binding kind by its wire word and
+/// binding_reason its recorded reason, projected from the provider's endpoint
+/// description (engine.<id>.binding and engine.<id>.binding_reason) and shown
+/// in the engine's Technical details; both are omitted when the provider
+/// declared none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Engine {
     pub id: ::std::string::String,
     pub name: ::std::string::String,
     pub version: ::std::string::String,
     pub source: ::std::string::String,
+    pub binding: ::std::string::String,
+    pub binding_reason: ::std::string::String,
 }
 
 /// An explicit configured content-object-to-engine association from the
@@ -493,7 +582,9 @@ pub struct ModelObject {
 /// it stands in for either way; components exists to say the family answers for
 /// a part, not a whole model, when that is what it is. title is the model
 /// catalogue's display name for the family, empty when none is known; it is
-/// shown to people and never asked for.
+/// shown to people and never asked for. offered carries engine associations
+/// from kept registry model offers for models the PC lacks, each with source
+/// offer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Family {
     pub family: ::std::string::String,
@@ -503,6 +594,7 @@ pub struct Family {
     pub components: ::std::vec::Vec<Component>,
     pub title: ::std::string::String,
     pub objects: ::std::vec::Vec<ModelObject>,
+    pub offered: ::std::vec::Vec<ModelEngine>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -511,21 +603,46 @@ pub struct ModelsSnapshot {
     pub models: ::std::vec::Vec<Family>,
 }
 
-/// domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-/// itself, and each host that runtime reports, named <remote>/<host>, with
-/// domain <remote>. The remote runtime's names, states and credential names are
-/// its own; its credentials stay on it. profiles are what the host serves:
-/// those its registration declares, or its wire's default (every seeded profile
-/// for a host on this machine and openai-compatible, chat for another wire).
-/// declared_by names what registered the host: operator for a person's
-/// configuration, the product's name (ollama, lmstudio, docker-model-runner,
-/// foundry-local) for a host that product's own record declared, or default for
-/// a built-in address; it is omitted when unknown. A hosted host is a provider
-/// endpoint reached over the network by its wire kind, one of wire_kinds or
-/// <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-/// service applies to its listing and requests; the snapshot carries the name
-/// and never a header value. A listing the applier refuses reads up false with
-/// why credential:<outcome>:<name>. A host on this machine omits all three.
+/// One model a host holds loaded now, as its host reports it. model is a name
+/// in the host's resident list. cards are the abstraction.resource/table@1
+/// resources the model occupies, card:<n>, one per card. bytes is the memory
+/// the host reports the model holds. last_used is when a request last used it.
+/// unload_at is when the host unloads it if nothing uses it: last_used plus the
+/// holder's idle time for OA's model host, and the host's own expiry for any
+/// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+/// the model and lent it to the engine, and engine when the engine read the
+/// model file itself; load_reason is then the one-line reason the loan was not
+/// made. Each host adapter fills what its host reports and omits the rest.
+/// Display data; abstraction.resource/table@1 stays the authority for holds and
+/// accounting.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResidentModel {
+    pub model: ::std::string::String,
+    pub cards: ::std::vec::Vec<::std::string::String>,
+    pub bytes: i64,
+    pub last_used: ::std::string::String,
+    pub unload_at: ::std::string::String,
+    pub loaded_by: ::std::string::String,
+    pub load_reason: ::std::string::String,
+}
+
+/// residents details each resident model its host reports facts for: its cards,
+/// size, last use and unload time. domain names the remote runtime a host
+/// belongs to: an oa-remote@1 host lists itself, and each host that runtime
+/// reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+/// names, states and credential names are its own; its credentials stay on it.
+/// profiles are what the host serves: those its registration declares, or its
+/// wire's default (every seeded profile for a host on this machine and
+/// openai-compatible, chat for another wire). declared_by names what registered
+/// the host: operator for a person's configuration, the product's name (ollama,
+/// lmstudio, docker-model-runner, foundry-local) for a host that product's own
+/// record declared, or default for a built-in address; it is omitted when
+/// unknown. A hosted host is a provider endpoint reached over the network by
+/// its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+/// abstraction.credentials entry the service applies to its listing and
+/// requests; the snapshot carries the name and never a header value. A listing
+/// the applier refuses reads up false with why credential:<outcome>:<name>. A
+/// host on this machine omits all three.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostState {
     pub host: ::std::string::String,
@@ -543,6 +660,7 @@ pub struct HostState {
     pub domain: ::std::string::String,
     pub availability_cause: ::std::option::Option<::std::string::String>,
     pub engines: ::std::vec::Vec<Engine>,
+    pub residents: ::std::vec::Vec<ResidentModel>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -608,7 +726,9 @@ pub struct OfferRequest {
 /// none, none for a profile without a context window. input is context minus
 /// the request's reserve, 0 when nothing remains or context is 0. unknown names
 /// the aliases whose server reported no usable request limit, as
-/// <server>/<name>. title is the family's display name as in Family.
+/// <server>/<name>. title is the family's display name as in Family. output is
+/// the smallest output_length across the counted aliases that state one, 0 when
+/// none does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offer {
     pub family: ::std::string::String,
@@ -619,6 +739,7 @@ pub struct Offer {
     pub input: i64,
     pub unknown: ::std::vec::Vec<::std::string::String>,
     pub title: ::std::string::String,
+    pub output: i64,
 }
 
 /// Exactly offered carries observation and offers. Every refusal carries an
@@ -657,6 +778,17 @@ pub struct ModalityPage {
     pub complete: bool,
 }
 
+/// Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+/// the next cursor; an empty after answers changed at once with the current
+/// cursor. Gap carries the supplied cursor; restart with an empty after.
+/// Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+/// the caller reads Hosts again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostsObservation {
+    pub outcome: HostsObservationOutcome,
+    pub next: ::std::string::String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OARouterModalitiesArguments {
     cursor: ::std::string::String,
@@ -691,11 +823,18 @@ struct OARouterObserveOfferArguments {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OARouterObserveHostsArguments {
+    after: ::std::string::String,
+    wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OAServiceFrame {
     version: i32,
     service: ::std::string::String,
     method: ::std::string::String,
     arguments: Raw,
+    timeout_ms: ::std::option::Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -741,6 +880,11 @@ struct OARouterOfferResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OARouterObserveOfferResult {
     value: OfferObservation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OARouterObserveHostsResult {
+    value: HostsObservation,
 }
 
 fn enc_host_allowance(out: &mut ::std::vec::Vec<u8>, v: &HostAllowance, depth: i32) {
@@ -861,6 +1005,44 @@ fn enc_reasoning_support(out: &mut ::std::vec::Vec<u8>, v: &ReasoningSupport, de
     out.push(b'}');
 }
 
+fn enc_voice(out: &mut ::std::vec::Vec<u8>, v: &Voice, depth: i32) {
+    let n = v.id.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.name.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.languages.len();
+    if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.languages.iter() {
+    let n = oa_element.len();
+    if !(1..=35).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "id");
+    out.extend_from_slice(b": ");
+    esc(out, &v.id);
+    if !v.name.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "name");
+        out.extend_from_slice(b": ");
+        esc(out, &v.name);
+    }
+    if !v.languages.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "languages");
+        out.extend_from_slice(b": ");
+        strs(out, &v.languages, depth + 1);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_model_capabilities(out: &mut ::std::vec::Vec<u8>, v: &ModelCapabilities, depth: i32) {
     let n = v.input.len();
     if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
@@ -876,6 +1058,8 @@ fn enc_model_capabilities(out: &mut ::std::vec::Vec<u8>, v: &ModelCapabilities, 
     }
     let n = v.extensions.len();
     if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.voices.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     let mut first = true;
     if !v.input.is_empty() {
@@ -941,6 +1125,50 @@ fn enc_model_capabilities(out: &mut ::std::vec::Vec<u8>, v: &ModelCapabilities, 
         out.extend_from_slice(b": ");
         strs(out, &v.extensions, depth + 1);
     }
+    if !v.voices.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "voices");
+        out.extend_from_slice(b": ");
+        enc_list(out, &v.voices, depth + 1, enc_voice);
+    }
+    if let Some(value) = &v.tools_strict {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "tools_strict");
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(if *value { b"true" } else { b"false" });
+    }
+    if let Some(value) = &v.tools_required {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "tools_required");
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(if *value { b"true" } else { b"false" });
+    }
+    if let Some(value) = &v.tools_parallel {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "tools_parallel");
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(if *value { b"true" } else { b"false" });
+    }
     if !first {
         out.push(b'\n');
         pad(out, depth);
@@ -949,6 +1177,7 @@ fn enc_model_capabilities(out: &mut ::std::vec::Vec<u8>, v: &ModelCapabilities, 
 }
 
 fn enc_alias(out: &mut ::std::vec::Vec<u8>, v: &Alias, depth: i32) {
+    if !(0..=9223372036854775807).contains(&v.output_length) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1021,6 +1250,14 @@ fn enc_alias(out: &mut ::std::vec::Vec<u8>, v: &Alias, depth: i32) {
         out.extend_from_slice(b": ");
         enc_model_capabilities(out, value, depth + 1);
     }
+    if v.output_length != 0 {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "output_length");
+        out.extend_from_slice(b": ");
+        num(out, v.output_length);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1061,6 +1298,10 @@ fn enc_engine(out: &mut ::std::vec::Vec<u8>, v: &Engine, depth: i32) {
     if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     let n = v.source.len();
     if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.binding.len();
+    if n > 32 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.binding_reason.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1087,6 +1328,22 @@ fn enc_engine(out: &mut ::std::vec::Vec<u8>, v: &Engine, depth: i32) {
     esc(out, "source");
     out.extend_from_slice(b": ");
     esc(out, &v.source);
+    if !v.binding.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "binding");
+        out.extend_from_slice(b": ");
+        esc(out, &v.binding);
+    }
+    if !v.binding_reason.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "binding_reason");
+        out.extend_from_slice(b": ");
+        esc(out, &v.binding_reason);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1259,6 +1516,8 @@ fn enc_family(out: &mut ::std::vec::Vec<u8>, v: &Family, depth: i32) {
     if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     let n = v.objects.len();
     if n > 65536 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.offered.len();
+    if n > 65536 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1311,6 +1570,14 @@ fn enc_family(out: &mut ::std::vec::Vec<u8>, v: &Family, depth: i32) {
         out.extend_from_slice(b": ");
         enc_list(out, &v.objects, depth + 1, enc_model_object);
     }
+    if !v.offered.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "offered");
+        out.extend_from_slice(b": ");
+        enc_list(out, &v.offered, depth + 1, enc_model_engine);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -1334,9 +1601,83 @@ fn enc_models_snapshot(out: &mut ::std::vec::Vec<u8>, v: &ModelsSnapshot, depth:
     out.push(b'}');
 }
 
+fn enc_resident_model(out: &mut ::std::vec::Vec<u8>, v: &ResidentModel, depth: i32) {
+    let n = v.model.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.cards.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.cards.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    let n = v.loaded_by.len();
+    if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.load_reason.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "model");
+    out.extend_from_slice(b": ");
+    esc(out, &v.model);
+    if !v.cards.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "cards");
+        out.extend_from_slice(b": ");
+        strs(out, &v.cards, depth + 1);
+    }
+    if v.bytes != 0 {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "bytes");
+        out.extend_from_slice(b": ");
+        num(out, v.bytes);
+    }
+    if !v.last_used.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "last_used");
+        out.extend_from_slice(b": ");
+        esc(out, &write_timestamp(&v.last_used));
+    }
+    if !v.unload_at.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "unload_at");
+        out.extend_from_slice(b": ");
+        esc(out, &write_timestamp(&v.unload_at));
+    }
+    if !v.loaded_by.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "loaded_by");
+        out.extend_from_slice(b": ");
+        esc(out, &v.loaded_by);
+    }
+    if !v.load_reason.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "load_reason");
+        out.extend_from_slice(b": ");
+        esc(out, &v.load_reason);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_host_state(out: &mut ::std::vec::Vec<u8>, v: &HostState, depth: i32) {
     let n = v.engines.len();
     if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.residents.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1442,6 +1783,14 @@ fn enc_host_state(out: &mut ::std::vec::Vec<u8>, v: &HostState, depth: i32) {
         esc(out, "engines");
         out.extend_from_slice(b": ");
         enc_list(out, &v.engines, depth + 1, enc_engine);
+    }
+    if !v.residents.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "residents");
+        out.extend_from_slice(b": ");
+        enc_list(out, &v.residents, depth + 1, enc_resident_model);
     }
     out.push(b'\n');
     pad(out, depth);
@@ -1651,6 +2000,7 @@ fn enc_offer_request(out: &mut ::std::vec::Vec<u8>, v: &OfferRequest, depth: i32
 fn enc_offer(out: &mut ::std::vec::Vec<u8>, v: &Offer, depth: i32) {
     let n = v.title.len();
     if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.output) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
     out.push(b'{');
     out.push(b'\n');
     pad(out, depth + 1);
@@ -1702,6 +2052,14 @@ fn enc_offer(out: &mut ::std::vec::Vec<u8>, v: &Offer, depth: i32) {
         esc(out, "title");
         out.extend_from_slice(b": ");
         esc(out, &v.title);
+    }
+    if v.output != 0 {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "output");
+        out.extend_from_slice(b": ");
+        num(out, v.output);
     }
     out.push(b'\n');
     pad(out, depth);
@@ -1804,6 +2162,27 @@ fn enc_modality_page(out: &mut ::std::vec::Vec<u8>, v: &ModalityPage, depth: i32
     out.push(b'}');
 }
 
+fn enc_hosts_observation(out: &mut ::std::vec::Vec<u8>, v: &HostsObservation, depth: i32) {
+    let n = v.next.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.next.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, v.outcome.as_str());
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "next");
+    out.extend_from_slice(b": ");
+    esc(out, &v.next);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_router_modalities_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARouterModalitiesArguments, depth: i32) {
     let n = v.cursor.len();
     if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
@@ -1898,6 +2277,28 @@ fn enc_oa_router_observe_offer_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARo
     out.push(b'}');
 }
 
+fn enc_oa_router_observe_hosts_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARouterObserveHostsArguments, depth: i32) {
+    let n = v.after.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.after.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=30000).contains(&v.wait_ms) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "after");
+    out.extend_from_slice(b": ");
+    esc(out, &v.after);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out.extend_from_slice(b": ");
+    num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -1923,6 +2324,14 @@ fn enc_oa_service_frame(out: &mut ::std::vec::Vec<u8>, v: &OAServiceFrame, depth
     esc(out, "arguments");
     out.extend_from_slice(b": ");
     out.extend_from_slice(&v.arguments);
+    if let Some(value) = &v.timeout_ms {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out.extend_from_slice(b": ");
+        num(out, *value);
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -2770,6 +3179,90 @@ fn decode_reasoning_support(r: &mut Reader) -> ::std::result::Result<ReasoningSu
     })
 }
 
+fn decode_voice(r: &mut Reader) -> ::std::result::Result<Voice, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_id: ::std::string::String = ::std::default::Default::default();
+    let mut field_name: ::std::string::String = ::std::default::Default::default();
+    let mut field_languages: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "id" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_id = r.string()?;
+                }
+                "name" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_name = r.string()?;
+                }
+                "languages" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_languages = r.str_list()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_id.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    let n = field_name.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    let n = field_languages.len();
+    if n > 16 { return r.refuse("bad_value"); }
+    for oa_element in field_languages.iter() {
+    let n = oa_element.len();
+    if !(1..=35).contains(&n) { return r.refuse("bad_value"); }
+    }
+    Ok(Voice {
+        id: field_id,
+        name: field_name,
+        languages: field_languages,
+    })
+}
+
 fn decode_model_capabilities(r: &mut Reader) -> ::std::result::Result<ModelCapabilities, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -2782,6 +3275,10 @@ fn decode_model_capabilities(r: &mut Reader) -> ::std::result::Result<ModelCapab
     let mut field_structured_output: ::std::option::Option<bool> = None;
     let mut field_reasoning: ::std::option::Option<ReasoningSupport> = None;
     let mut field_extensions: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut field_voices: ::std::vec::Vec<Voice> = ::std::default::Default::default();
+    let mut field_tools_strict: ::std::option::Option<bool> = None;
+    let mut field_tools_required: ::std::option::Option<bool> = None;
+    let mut field_tools_parallel: ::std::option::Option<bool> = None;
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -2841,6 +3338,34 @@ fn decode_model_capabilities(r: &mut Reader) -> ::std::result::Result<ModelCapab
                     seen |= 32;
                     field_extensions = r.str_list()?;
                 }
+                "voices" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_voices = decode_list(r, decode_voice)?;
+                }
+                "tools_strict" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_tools_strict = Some(r.boolean()?);
+                }
+                "tools_required" => {
+                    if seen & 256 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 256;
+                    field_tools_required = Some(r.boolean()?);
+                }
+                "tools_parallel" => {
+                    if seen & 512 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 512;
+                    field_tools_parallel = Some(r.boolean()?);
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -2872,6 +3397,8 @@ fn decode_model_capabilities(r: &mut Reader) -> ::std::result::Result<ModelCapab
     }
     let n = field_extensions.len();
     if n > 64 { return r.refuse("bad_value"); }
+    let n = field_voices.len();
+    if n > 256 { return r.refuse("bad_value"); }
     Ok(ModelCapabilities {
         input: field_input,
         output: field_output,
@@ -2879,6 +3406,10 @@ fn decode_model_capabilities(r: &mut Reader) -> ::std::result::Result<ModelCapab
         structured_output: field_structured_output,
         reasoning: field_reasoning,
         extensions: field_extensions,
+        voices: field_voices,
+        tools_strict: field_tools_strict,
+        tools_required: field_tools_required,
+        tools_parallel: field_tools_parallel,
     })
 }
 
@@ -2898,6 +3429,7 @@ fn decode_alias(r: &mut Reader) -> ::std::result::Result<Alias, Refusal> {
     let mut field_context_length: i64 = ::std::default::Default::default();
     let mut field_effective_context_length: i64 = ::std::default::Default::default();
     let mut field_capabilities: ::std::option::Option<ModelCapabilities> = None;
+    let mut field_output_length: i64 = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -2985,6 +3517,13 @@ fn decode_alias(r: &mut Reader) -> ::std::result::Result<Alias, Refusal> {
                     seen |= 512;
                     field_capabilities = Some(decode_model_capabilities(r)?);
                 }
+                "output_length" => {
+                    if seen & 1024 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1024;
+                    field_output_length = r.integer(i64::MIN, i64::MAX)?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -3005,6 +3544,7 @@ fn decode_alias(r: &mut Reader) -> ::std::result::Result<Alias, Refusal> {
     if seen & 15 != 15 {
         return r.refuse("missing_field");
     }
+    if !(0..=9223372036854775807).contains(&field_output_length) { return r.refuse("bad_value"); }
     Ok(Alias {
         host: field_host,
         name: field_name,
@@ -3016,6 +3556,7 @@ fn decode_alias(r: &mut Reader) -> ::std::result::Result<Alias, Refusal> {
         context_length: field_context_length,
         effective_context_length: field_effective_context_length,
         capabilities: field_capabilities,
+        output_length: field_output_length,
     })
 }
 
@@ -3103,6 +3644,8 @@ fn decode_engine(r: &mut Reader) -> ::std::result::Result<Engine, Refusal> {
     let mut field_name: ::std::string::String = ::std::default::Default::default();
     let mut field_version: ::std::string::String = ::std::default::Default::default();
     let mut field_source: ::std::string::String = ::std::default::Default::default();
+    let mut field_binding: ::std::string::String = ::std::default::Default::default();
+    let mut field_binding_reason: ::std::string::String = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -3148,6 +3691,20 @@ fn decode_engine(r: &mut Reader) -> ::std::result::Result<Engine, Refusal> {
                     seen |= 8;
                     field_source = r.string()?;
                 }
+                "binding" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_binding = r.string()?;
+                }
+                "binding_reason" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_binding_reason = r.string()?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -3176,11 +3733,17 @@ fn decode_engine(r: &mut Reader) -> ::std::result::Result<Engine, Refusal> {
     if n > 256 { return r.refuse("bad_value"); }
     let n = field_source.len();
     if n > 256 { return r.refuse("bad_value"); }
+    let n = field_binding.len();
+    if n > 32 { return r.refuse("bad_value"); }
+    let n = field_binding_reason.len();
+    if n > 256 { return r.refuse("bad_value"); }
     Ok(Engine {
         id: field_id,
         name: field_name,
         version: field_version,
         source: field_source,
+        binding: field_binding,
+        binding_reason: field_binding_reason,
     })
 }
 
@@ -3480,6 +4043,7 @@ fn decode_family(r: &mut Reader) -> ::std::result::Result<Family, Refusal> {
     let mut field_components: ::std::vec::Vec<Component> = ::std::default::Default::default();
     let mut field_title: ::std::string::String = ::std::default::Default::default();
     let mut field_objects: ::std::vec::Vec<ModelObject> = ::std::default::Default::default();
+    let mut field_offered: ::std::vec::Vec<ModelEngine> = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -3546,6 +4110,13 @@ fn decode_family(r: &mut Reader) -> ::std::result::Result<Family, Refusal> {
                     seen |= 64;
                     field_objects = decode_list(r, decode_model_object)?;
                 }
+                "offered" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_offered = decode_list(r, decode_model_engine)?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -3570,6 +4141,8 @@ fn decode_family(r: &mut Reader) -> ::std::result::Result<Family, Refusal> {
     if n > 128 { return r.refuse("bad_value"); }
     let n = field_objects.len();
     if n > 65536 { return r.refuse("bad_value"); }
+    let n = field_offered.len();
+    if n > 65536 { return r.refuse("bad_value"); }
     Ok(Family {
         family: field_family,
         names: field_names,
@@ -3578,6 +4151,7 @@ fn decode_family(r: &mut Reader) -> ::std::result::Result<Family, Refusal> {
         components: field_components,
         title: field_title,
         objects: field_objects,
+        offered: field_offered,
     })
 }
 
@@ -3646,6 +4220,128 @@ fn decode_models_snapshot(r: &mut Reader) -> ::std::result::Result<ModelsSnapsho
     })
 }
 
+fn decode_resident_model(r: &mut Reader) -> ::std::result::Result<ResidentModel, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_model: ::std::string::String = ::std::default::Default::default();
+    let mut field_cards: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut field_bytes: i64 = ::std::default::Default::default();
+    let mut field_last_used: ::std::string::String = ::std::default::Default::default();
+    let mut field_unload_at: ::std::string::String = ::std::default::Default::default();
+    let mut field_loaded_by: ::std::string::String = ::std::default::Default::default();
+    let mut field_load_reason: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "model" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_model = r.string()?;
+                }
+                "cards" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_cards = r.str_list()?;
+                }
+                "bytes" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_bytes = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "last_used" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_last_used = read_timestamp(r)?;
+                }
+                "unload_at" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_unload_at = read_timestamp(r)?;
+                }
+                "loaded_by" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_loaded_by = r.string()?;
+                }
+                "load_reason" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_load_reason = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_model.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    let n = field_cards.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    for oa_element in field_cards.iter() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    }
+    let n = field_loaded_by.len();
+    if n > 16 { return r.refuse("bad_value"); }
+    let n = field_load_reason.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    Ok(ResidentModel {
+        model: field_model,
+        cards: field_cards,
+        bytes: field_bytes,
+        last_used: field_last_used,
+        unload_at: field_unload_at,
+        loaded_by: field_loaded_by,
+        load_reason: field_load_reason,
+    })
+}
+
 fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -3667,6 +4363,7 @@ fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal
     let mut field_domain: ::std::string::String = ::std::default::Default::default();
     let mut field_availability_cause: ::std::option::Option<::std::string::String> = None;
     let mut field_engines: ::std::vec::Vec<Engine> = ::std::default::Default::default();
+    let mut field_residents: ::std::vec::Vec<ResidentModel> = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -3789,6 +4486,13 @@ fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal
                     seen |= 16384;
                     field_engines = decode_list(r, decode_engine)?;
                 }
+                "residents" => {
+                    if seen & 32768 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32768;
+                    field_residents = decode_list(r, decode_resident_model)?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -3811,6 +4515,8 @@ fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal
     }
     let n = field_engines.len();
     if n > 64 { return r.refuse("bad_value"); }
+    let n = field_residents.len();
+    if n > 256 { return r.refuse("bad_value"); }
     Ok(HostState {
         host: field_host,
         base: field_base,
@@ -3827,6 +4533,7 @@ fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal
         domain: field_domain,
         availability_cause: field_availability_cause,
         engines: field_engines,
+        residents: field_residents,
     })
 }
 
@@ -4332,6 +5039,7 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
     let mut field_input: i64 = ::std::default::Default::default();
     let mut field_unknown: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
     let mut field_title: ::std::string::String = ::std::default::Default::default();
+    let mut field_output: i64 = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -4405,6 +5113,13 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
                     seen |= 128;
                     field_title = r.string()?;
                 }
+                "output" => {
+                    if seen & 256 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 256;
+                    field_output = r.integer(i64::MIN, i64::MAX)?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -4427,6 +5142,7 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
     }
     let n = field_title.len();
     if n > 128 { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_output) { return r.refuse("bad_value"); }
     Ok(Offer {
         family: field_family,
         names: field_names,
@@ -4436,6 +5152,7 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
         input: field_input,
         unknown: field_unknown,
         title: field_title,
+        output: field_output,
     })
 }
 
@@ -4697,6 +5414,77 @@ fn decode_modality_page(r: &mut Reader) -> ::std::result::Result<ModalityPage, R
         modalities: field_modalities,
         next: field_next,
         complete: field_complete,
+    })
+}
+
+fn decode_hosts_observation(r: &mut Reader) -> ::std::result::Result<HostsObservation, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::option::Option<::std::string::String> = None;
+    let mut field_next: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = Some(r.string()?);
+                }
+                "next" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_next = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_next.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_next.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let Some(field_outcome) = field_outcome.as_deref().and_then(HostsObservationOutcome::from_wire) else {
+        return r.refuse("bad_enum");
+    };
+    Ok(HostsObservation {
+        outcome: field_outcome,
+        next: field_next,
     })
 }
 
@@ -5061,6 +5849,73 @@ fn decode_oa_router_observe_offer_arguments(r: &mut Reader) -> ::std::result::Re
     })
 }
 
+fn decode_oa_router_observe_hosts_arguments(r: &mut Reader) -> ::std::result::Result<OARouterObserveHostsArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_after: ::std::string::String = ::std::default::Default::default();
+    let mut field_wait_ms: i64 = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "after" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_after = r.string()?;
+                }
+                "wait_ms" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_wait_ms = r.integer(i64::MIN, i64::MAX)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if field_after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&field_wait_ms) { return r.refuse("bad_value"); }
+    Ok(OARouterObserveHostsArguments {
+        after: field_after,
+        wait_ms: field_wait_ms,
+    })
+}
+
 fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFrame, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -5071,6 +5926,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
     let mut field_service: ::std::string::String = ::std::default::Default::default();
     let mut field_method: ::std::string::String = ::std::default::Default::default();
     let mut field_arguments: Raw = ::std::default::Default::default();
+    let mut field_timeout_ms: ::std::option::Option<i64> = None;
     let mut seen: u32 = 0;
     r.skip_ws();
     if r.at() != b'}' {
@@ -5115,6 +5971,13 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
                     seen |= 8;
                     field_arguments = r.raw_value()?;
                 }
+                "timeout_ms" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_timeout_ms = Some(r.integer(i64::MIN, i64::MAX)?);
+                }
                 _ => {
                     return r.refuse("unknown_field");
                 }
@@ -5139,6 +6002,7 @@ fn decode_oa_service_frame(r: &mut Reader) -> ::std::result::Result<OAServiceFra
         service: field_service,
         method: field_method,
         arguments: field_arguments,
+        timeout_ms: field_timeout_ms,
     })
 }
 
@@ -5628,6 +6492,63 @@ fn decode_oa_router_observe_offer_result(r: &mut Reader) -> ::std::result::Resul
     })
 }
 
+fn decode_oa_router_observe_hosts_result(r: &mut Reader) -> ::std::result::Result<OARouterObserveHostsResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ::std::option::Option<HostsObservation> = None;
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = Some(decode_hosts_observation(r)?);
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let Some(field_value) = field_value else {
+        return r.refuse("missing_field");
+    };
+    Ok(OARouterObserveHostsResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<PickRequest, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0 };
     r.skip_ws();
@@ -5728,6 +6649,24 @@ impl JsonRecord for ReasoningSupport {
         let mut r = Reader { buf: data, pos: 0, depth: 0 };
         r.skip_ws();
         let v = decode_reasoning_support(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for Voice {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_voice(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_voice(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -5872,6 +6811,24 @@ impl JsonRecord for ModelsSnapshot {
         let mut r = Reader { buf: data, pos: 0, depth: 0 };
         r.skip_ws();
         let v = decode_models_snapshot(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for ResidentModel {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_resident_model(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_resident_model(&mut r)?;
         r.skip_ws();
         if r.pos < r.buf.len() {
             return r.refuse("trailing_bytes");
@@ -6060,6 +7017,24 @@ impl JsonRecord for ModalityPage {
     }
 }
 
+impl JsonRecord for HostsObservation {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_hosts_observation(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_hosts_observation(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 fn service_check_host_allowance(_v: &HostAllowance) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -6108,6 +7083,15 @@ fn service_check_oa_router_observe_offer_arguments(v: &OARouterObserveOfferArgum
     Ok(())
 }
 
+fn service_check_oa_router_observe_hosts_arguments(v: &OARouterObserveHostsArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0 };
+    let n = v.after.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if v.after.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
 fn service_check_oa_service_frame(_v: &OAServiceFrame) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -6149,6 +7133,19 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
+fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    request.timeout_ms = Some(0);
+    let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
+    // split after the arguments, which can contain opaque JSON.
+    let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
+        CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
+    })?;
+    let value = prefix.len() + b"\"timeout_ms\": ".len();
+    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+}
+
 /// Read existing model hosts and choose where a caller may ask. Decisions do
 /// not enforce access to hosts outside the router.
 pub trait Router {
@@ -6182,6 +7179,14 @@ pub trait Router {
     /// reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is
     /// (ROUTE-A2); rules in ROUTE-D11.
     fn observe_offer(&self, request: OfferRequest, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OfferObservation, Self::Error>;
+    /// Wait up to wait_ms milliseconds for anything Hosts would answer
+    /// differently: the router's survey results and declaration and pairing
+    /// changes, the inputs ObserveOffer follows, and each routing decision,
+    /// which Hosts answers in its asked audit (ROUTE-D17). It never starts a
+    /// survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after
+    /// every read and wake. Runtime restart or a foreign caller cursor gives
+    /// gap. An earlier router@1 answers unknown_method.
+    fn observe_hosts(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<HostsObservation, Self::Error>;
 }
 
 pub struct RouterClient<T> {
@@ -6203,9 +7208,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn modalities(&self, cursor: ::std::string::String, limit: i64) -> ::std::result::Result<ModalityPage, Self::Error> {
         let args = OARouterModalitiesArguments { cursor, limit };
         let arguments = service_encode(&args, service_check_oa_router_modalities_arguments, enc_oa_router_modalities_arguments, decode_oa_router_modalities_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Modalities".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Modalities".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6227,9 +7231,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn models(&self, fresh: bool) -> ::std::result::Result<ModelsSnapshot, Self::Error> {
         let args = OARouterModelsArguments { fresh };
         let arguments = service_encode(&args, service_check_oa_router_models_arguments, enc_oa_router_models_arguments, decode_oa_router_models_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Models".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Models".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6251,9 +7254,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn hosts(&self, fresh: bool) -> ::std::result::Result<HostsSnapshot, Self::Error> {
         let args = OARouterHostsArguments { fresh };
         let arguments = service_encode(&args, service_check_oa_router_hosts_arguments, enc_oa_router_hosts_arguments, decode_oa_router_hosts_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Hosts".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Hosts".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6275,9 +7277,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn pick(&self, request: PickRequest) -> ::std::result::Result<PickResult, Self::Error> {
         let args = OARouterPickArguments { request };
         let arguments = service_encode(&args, service_check_oa_router_pick_arguments, enc_oa_router_pick_arguments, decode_oa_router_pick_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Pick".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Pick".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6299,9 +7300,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn offer(&self, request: OfferRequest) -> ::std::result::Result<OfferSnapshot, Self::Error> {
         let args = OARouterOfferArguments { request };
         let arguments = service_encode(&args, service_check_oa_router_offer_arguments, enc_oa_router_offer_arguments, decode_oa_router_offer_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Offer".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "Offer".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6323,9 +7323,8 @@ impl<T: FrameTransport> Router for RouterClient<T> {
     fn observe_offer(&self, request: OfferRequest, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OfferObservation, Self::Error> {
         let args = OARouterObserveOfferArguments { request, cursor, wait_ms };
         let arguments = service_encode(&args, service_check_oa_router_observe_offer_arguments, enc_oa_router_observe_offer_arguments, decode_oa_router_observe_offer_arguments).map_err(CallError::Refusal)?;
-        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "ObserveOffer".into(), arguments };
-        let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-        let reply = self.transport.exchange_frame(&frame).map_err(CallError::Transport)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "ObserveOffer".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -6342,6 +7341,42 @@ impl<T: FrameTransport> Router for RouterClient<T> {
         }
         let result = service_decode(&reply.payload, decode_oa_router_observe_offer_result).map_err(CallError::Refusal)?;
         Ok(result.value)
+    }
+
+    fn observe_hosts(&self, after: ::std::string::String, wait_ms: i64) -> ::std::result::Result<HostsObservation, Self::Error> {
+        let args = OARouterObserveHostsArguments { after, wait_ms };
+        let arguments = service_encode(&args, service_check_oa_router_observe_hosts_arguments, enc_oa_router_observe_hosts_arguments, decode_oa_router_observe_hosts_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "ObserveHosts".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.router/router@1" || reply.method != "ObserveHosts" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_router_observe_hosts_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+}
+
+impl<T: FrameTransport> RouterClient<T> {
+    pub fn observe_hosts_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<HostsObservation,CallError<T::Error>>> + '_ {
+        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
+        ::std::iter::from_fn(move || {
+            if _observe_closed {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
+            let _observe_result=self.observe_hosts(after.clone(),wait_ms);
+            if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
+            Some(_observe_result)
+        })
     }
 }
 

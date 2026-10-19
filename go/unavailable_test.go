@@ -16,8 +16,8 @@ import (
 func TestAnUnavailableHostListsNotServableAndTakesNoRoute(t *testing.T) {
 	saved := describeResidents
 	t.Cleanup(func() { describeResidents = saved })
-	describeResidents = func(context.Context, listen.FrameClient, string) ([]string, map[string]int64, error) {
-		return nil, nil, nil
+	describeResidents = func(context.Context, listen.FrameClient, string) (statedResidency, error) {
+		return statedResidency{}, nil
 	}
 	stopped, err := NewNative("a-stopped", "unused-a", listen.ServerExpectation{}, []string{"picture"}, []string{ProfileImage})
 	if err != nil {

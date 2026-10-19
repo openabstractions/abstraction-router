@@ -97,8 +97,8 @@ func TestOfferReportsTheLoadedContext(t *testing.T) {
 	saved := describeResidents
 	t.Cleanup(func() { describeResidents = saved })
 	loaded := map[string]int64{"qwen3.6-35b-a3b": 65536}
-	describeResidents = func(context.Context, listen.FrameClient, string) ([]string, map[string]int64, error) {
-		return []string{"qwen3.6-35b-a3b"}, loaded, nil
+	describeResidents = func(context.Context, listen.FrameClient, string) (statedResidency, error) {
+		return statedResidency{names: []string{"qwen3.6-35b-a3b"}, contexts: loaded}, nil
 	}
 	expect := listen.ServerExpectation{Principal: identity.User{Kind: "posix", UID: 1}, Program: "/modelhostd"}
 	h, err := NewNative("modelhost", "modelhost", expect, []string{"qwen3.6-35b-a3b"}, []string{ProfileChat})

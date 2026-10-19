@@ -4,15 +4,10 @@ package client
 import (
 	"context"
 	"errors"
-	"fmt"
-	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-identity/listen"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"os"
 	"time"
 )
-
-const EnvEndpoint = "ABSTRACTION_ROUTER_ENDPOINT"
 
 type PickRequest = wire.PickRequest
 type HostAllowance = wire.HostAllowance
@@ -22,12 +17,29 @@ type PickResult = wire.PickResult
 type OfferRequest = wire.OfferRequest
 type OfferSnapshot = wire.OfferSnapshot
 type OfferObservation = wire.OfferObservation
+type HostsObservation = wire.HostsObservation
+type HostsObservationOutcome = wire.HostsObservationOutcome
 type ModalityPage = wire.ModalityPage
 type ServiceError = wire.ServiceError
 type Engine = wire.Engine
 type EngineCause = wire.EngineCause
 type ModelEngine = wire.ModelEngine
 type ModelObject = wire.ModelObject
+
+// HostsObservation outcomes (ROUTE-D17).
+const (
+	HostsObservationOutcomeChanged     = wire.HostsObservationOutcomeChanged
+	HostsObservationOutcomeUnchanged   = wire.HostsObservationOutcomeUnchanged
+	HostsObservationOutcomeGap         = wire.HostsObservationOutcomeGap
+	HostsObservationOutcomeForbidden   = wire.HostsObservationOutcomeForbidden
+	HostsObservationOutcomeUnavailable = wire.HostsObservationOutcomeUnavailable
+	HostsObservationOutcomeInvalid     = wire.HostsObservationOutcomeInvalid
+)
+
+// HostsObservationOutcomeValues returns every member of HostsObservationOutcome in declaration order, in a new slice.
+func HostsObservationOutcomeValues() []HostsObservationOutcome {
+	return wire.HostsObservationOutcomeValues()
+}
 
 const (
 	EngineCauseBound        = wire.EngineCauseBound
@@ -45,35 +57,8 @@ type Client struct {
 	initErr   error
 }
 
-// DefaultEndpoint returns empty when the account namespace cannot be resolved.
-func DefaultEndpoint() string { endpoint, _ := checkedDefaultEndpoint(); return endpoint }
-func checkedDefaultEndpoint() (string, error) {
-	if endpoint := os.Getenv(EnvEndpoint); endpoint != "" {
-		return endpoint, nil
-	}
-	return bootstrap.InstalledEndpoint("router-v1")
-}
-func emptyEndpointError() error {
-	_, err := checkedDefaultEndpoint()
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("router: empty endpoint")
-}
-
-func Discover() *Client {
-	endpoint, err := checkedDefaultEndpoint()
-	c := New(endpoint)
-	c.initErr = err
-	return c
-}
-func New(endpoint string) *Client {
-	c := NewWithTransport(listen.FrameClient{Endpoint: endpoint})
-	if endpoint == "" {
-		c.initErr = emptyEndpointError()
-	}
-	return c
-}
+// emptyEndpointError is the refusal of a client bound to no endpoint.
+func emptyEndpointError() error { return errors.New("router: empty endpoint") }
 
 // NewWithTransport retains the caller's endpoint, server trust and waiting limits.
 func NewWithTransport(transport listen.FrameClient) *Client {
@@ -157,10 +142,7 @@ func (c *Client) ObserveOfferContext(ctx context.Context, request OfferRequest, 
 	if err := ctx.Err(); err != nil {
 		return OfferObservation{}, err
 	}
-	transport := c.transport
-	if waitMs > 0 {
-		transport.Timeout += time.Duration(waitMs) * time.Millisecond
-	}
+	transport := c.transport.WithWait(time.Duration(waitMs) * time.Millisecond)
 	observation, err := wire.NewRouterClient(transport.WithContext(ctx)).ObserveOffer(request, cursor, waitMs)
 	if err != nil {
 		return OfferObservation{}, err
@@ -170,6 +152,44 @@ func (c *Client) ObserveOfferContext(ctx context.Context, request OfferRequest, 
 	}
 	if observation.Outcome != wire.OfferOutcomeOffered && (len(observation.Offers) != 0 || observation.Observation != (wire.Observation{}) || observation.Cursor != "") {
 		return OfferObservation{}, errors.New("router: refused offer carries data")
+	}
+	return observation, nil
+}
+
+func (c *Client) ObserveHosts(after string, waitMs int64) (HostsObservation, error) {
+	return c.ObserveHostsContext(context.Background(), after, waitMs)
+}
+
+// ObserveHostsContext waits up to waitMs for anything Hosts would answer
+// differently (ROUTE-D17). It carries no hosts: on changed, read Hosts and
+// pass Next as the next after; on gap, restart with an empty after. ctx is
+// used only for this operation, and the call may take its wait beyond the
+// client's ordinary time limit.
+func (c *Client) ObserveHostsContext(ctx context.Context, after string, waitMs int64) (HostsObservation, error) {
+	if c.initErr != nil {
+		return HostsObservation{}, c.initErr
+	}
+	if err := ctx.Err(); err != nil {
+		return HostsObservation{}, err
+	}
+	transport := c.transport.WithWait(time.Duration(waitMs) * time.Millisecond)
+	observation, err := wire.NewRouterClient(transport.WithContext(ctx)).ObserveHosts(after, waitMs)
+	if err != nil {
+		return HostsObservation{}, err
+	}
+	if !observation.Outcome.Known() {
+		return HostsObservation{}, errors.New("router: invalid hosts observation outcome")
+	}
+	switch observation.Outcome {
+	case wire.HostsObservationOutcomeChanged, wire.HostsObservationOutcomeUnchanged:
+		if observation.Next == "" {
+			return HostsObservation{}, errors.New("router: hosts observation carries no cursor")
+		}
+	case wire.HostsObservationOutcomeGap:
+	default:
+		if observation.Next != "" {
+			return HostsObservation{}, errors.New("router: refused hosts observation carries a cursor")
+		}
 	}
 	return observation, nil
 }

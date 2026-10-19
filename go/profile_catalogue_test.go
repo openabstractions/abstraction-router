@@ -84,3 +84,16 @@ func TestModalityCatalogueStablePagesAndGaps(t *testing.T) {
 		}
 	}
 }
+
+// A declaration-only host has no listing or residency route. The survey reads
+// it as down with its reason; it used to panic the survey goroutine.
+func TestSurveyReadsADeclarationOnlyHostAsUnlisted(t *testing.T) {
+	r := New(&Host{Name: "declared", Profiles: []string{"org/custom@1"}})
+	if err := r.SurveyContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	states, _, _, _, _ := r.Residency(false)
+	if len(states) != 1 || states[0].Up || states[0].Why != "engine:unlisted:declared" {
+		t.Fatalf("declaration-only host: %+v", states)
+	}
+}

@@ -7,12 +7,13 @@ import (
 	"github.com/openabstractions/abstraction-identity/remote"
 	rightswire "github.com/openabstractions/abstraction-rights/go/abstraction/rights/api"
 	rights "github.com/openabstractions/abstraction-rights/go/client"
+	"github.com/openabstractions/abstraction-rights/go/service/enforce"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
-// answerFunc answers one router request; its Models, Hosts and Pick turn the
-// answer into router@1 values.
+// answerFunc answers one router request; its Models, Hosts, Pick and the
+// rest turn the answer into router@1 values.
 type answerFunc func(router.Request) (router.Response, error)
 
 // views is the router@1 handler of one native call.
@@ -48,7 +49,7 @@ func RemoteRights(account string, decider RemoteDecider) RemotePolicy {
 			return ErrPolicyUnavailable
 		}
 		if decision.Outcome != rightswire.DecisionOutcomePermitted {
-			return &rights.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}
+			return &enforce.DecisionError{Outcome: decision.Outcome.String(), PolicyRevision: decision.PolicyRevision}
 		}
 		if decision.PolicyRevision == "" {
 			return fmt.Errorf("%w: missing decision revision", ErrPolicyUnavailable)
@@ -83,6 +84,9 @@ func Remote(ctx context.Context, r *router.Router, caller RemoteCaller, policy R
 			if request.Op == router.OpModalities {
 				return router.Response{}, modalityDecisionError(&wire.ServiceError{Code: wire.ServiceErrorCode(code)})
 			}
+			if request.Op == router.OpObserveHosts {
+				return router.Response{}, hostsDecisionError(&wire.ServiceError{Code: wire.ServiceErrorCode(code)})
+			}
 			if offerOp(request.Op) {
 				outcome := wire.OfferOutcomeNotPermitted
 				if code == CodeUnavailable {
@@ -96,7 +100,17 @@ func Remote(ctx context.Context, r *router.Router, caller RemoteCaller, policy R
 			if request.Op == router.OpModalities {
 				return router.Response{}, &modalityRefusal{wire.ModalityOutcomeUnavailable}
 			}
+			if request.Op == router.OpObserveHosts {
+				return router.Response{}, &hostsRefusal{wire.HostsObservationOutcomeUnavailable}
+			}
 			return router.Response{}, &wire.ServiceError{Code: CodeUnavailable, Message: "router unavailable"}
+		}
+		if request.Op == router.OpObserveHosts {
+			// Each pass reads Hosts as this caller after the decision above.
+			read := func() router.Response {
+				return r.AnswerRemoteContext(r.CommittedReadContext(ctx), router.Request{Op: router.OpResidency}, caller.Peer, caller.Domain)
+			}
+			return observeRemoteHosts(ctx, r, caller, policy, read, request)
 		}
 		out := r.AnswerRemoteContext(ctx, request, caller.Peer, caller.Domain)
 		if offerOp(request.Op) {

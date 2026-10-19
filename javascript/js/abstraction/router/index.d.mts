@@ -5,6 +5,7 @@
 /** The frame transport a generated client calls: a facade binding or a connector's transport. */
 interface FrameTransport {
   exchangeFrame(frame: Uint8Array): Promise<Uint8Array>;
+  exchangeFrameTimed?(frame: Uint8Array, timedHead: Uint8Array, timedTail: Uint8Array): Promise<Uint8Array>;
   writeFrame(frame: Uint8Array): Promise<void>;
 }
 
@@ -23,6 +24,9 @@ interface FrameTransport {
 // limit the host currently reports: the loaded value when the model is
 // resident, otherwise its configured value when the host reports one; zero when
 // unknown. A nonpositive or contradictory effective value is omitted.
+// output_length is the output token limit the host's model listing or the
+// engine package's profile key output states for this alias, the listing first;
+// zero when neither states one.
 export interface Alias {
   host: string;
   name: string;
@@ -34,6 +38,7 @@ export interface Alias {
   contextLength: bigint;
   effectiveContextLength: bigint;
   capabilities: ModelCapabilities | null;
+  outputLength: bigint;
 }
 
 export interface Ask {
@@ -97,12 +102,18 @@ export declare class DispatchError extends Error {
 // The provider's selected program loading weights (vocabulary D12), identified
 // within its host and registration generation. Version is omitted when
 // unreported. Source is display provenance, never an executable path or
-// authority claim.
+// authority claim. binding is the engine's binding kind by its wire word and
+// binding_reason its recorded reason, projected from the provider's endpoint
+// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
+// the engine's Technical details; both are omitted when the provider declared
+// none.
 export interface Engine {
   id: string;
   name: string;
   version: string;
   source: string;
+  binding: string;
+  bindingReason: string;
 }
 
 export type EngineCause = (typeof EngineCause)[keyof typeof EngineCause];
@@ -124,7 +135,8 @@ export declare const EngineCause: Readonly<{ Bound: "bound"; SourceOnly: "source
 // for either way; components exists to say the family answers for a part, not a
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
-// never asked for.
+// never asked for. offered carries engine associations from kept registry model
+// offers for models the PC lacks, each with source offer.
 export interface Family {
   family: string;
   names: Alias[];
@@ -133,27 +145,30 @@ export interface Family {
   components: Component[];
   title: string;
   objects: ModelObject[];
+  offered: ModelEngine[];
 }
 
 export interface HostAllowance {
   hosts: string[];
 }
 
-// domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-// itself, and each host that runtime reports, named <remote>/<host>, with
-// domain <remote>. The remote runtime's names, states and credential names are
-// its own; its credentials stay on it. profiles are what the host serves: those
-// its registration declares, or its wire's default (every seeded profile for a
-// host on this machine and openai-compatible, chat for another wire).
-// declared_by names what registered the host: operator for a person's
-// configuration, the product's name (ollama, lmstudio, docker-model-runner,
-// foundry-local) for a host that product's own record declared, or default for
-// a built-in address; it is omitted when unknown. A hosted host is a provider
-// endpoint reached over the network by its wire kind, one of wire_kinds or
-// <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-// service applies to its listing and requests; the snapshot carries the name
-// and never a header value. A listing the applier refuses reads up false with
-// why credential:<outcome>:<name>. A host on this machine omits all three.
+// residents details each resident model its host reports facts for: its cards,
+// size, last use and unload time. domain names the remote runtime a host
+// belongs to: an oa-remote@1 host lists itself, and each host that runtime
+// reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+// names, states and credential names are its own; its credentials stay on it.
+// profiles are what the host serves: those its registration declares, or its
+// wire's default (every seeded profile for a host on this machine and
+// openai-compatible, chat for another wire). declared_by names what registered
+// the host: operator for a person's configuration, the product's name (ollama,
+// lmstudio, docker-model-runner, foundry-local) for a host that product's own
+// record declared, or default for a built-in address; it is omitted when
+// unknown. A hosted host is a provider endpoint reached over the network by its
+// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+// abstraction.credentials entry the service applies to its listing and
+// requests; the snapshot carries the name and never a header value. A listing
+// the applier refuses reads up false with why credential:<outcome>:<name>. A
+// host on this machine omits all three.
 export interface HostState {
   host: string;
   base: string;
@@ -170,7 +185,21 @@ export interface HostState {
   domain: string;
   availabilityCause: AvailabilityCause | (string & {}) | null;
   engines: Engine[];
+  residents: ResidentModel[];
 }
+
+// Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+// the next cursor; an empty after answers changed at once with the current
+// cursor. Gap carries the supplied cursor; restart with an empty after.
+// Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+// the caller reads Hosts again.
+export interface HostsObservation {
+  outcome: HostsObservationOutcome;
+  next: string;
+}
+
+export type HostsObservationOutcome = (typeof HostsObservationOutcome)[keyof typeof HostsObservationOutcome];
+export declare const HostsObservationOutcome: Readonly<{ Changed: "changed"; Unchanged: "unchanged"; Gap: "gap"; Forbidden: "forbidden"; Unavailable: "unavailable"; Invalid: "invalid" }>;
 
 export interface HostsSnapshot {
   observation: Observation;
@@ -186,6 +215,7 @@ export interface JsonRecords {
   Caller: Caller;
   Observation: Observation;
   ReasoningSupport: ReasoningSupport;
+  Voice: Voice;
   ModelCapabilities: ModelCapabilities;
   Alias: Alias;
   Component: Component;
@@ -194,6 +224,7 @@ export interface JsonRecords {
   ModelObject: ModelObject;
   Family: Family;
   ModelsSnapshot: ModelsSnapshot;
+  ResidentModel: ResidentModel;
   HostState: HostState;
   Ask: Ask;
   HostsSnapshot: HostsSnapshot;
@@ -204,6 +235,7 @@ export interface JsonRecords {
   OfferSnapshot: OfferSnapshot;
   OfferObservation: OfferObservation;
   ModalityPage: ModalityPage;
+  HostsObservation: HostsObservation;
 }
 
 export type ModalityOutcome = (typeof ModalityOutcome)[keyof typeof ModalityOutcome];
@@ -224,11 +256,15 @@ export interface ModalityPage {
 
 // What one alias on its host takes and gives: input and output modalities
 // (text, image, audio, video), tool calls, structured output, its reasoning
-// controls and the chat@3 extension names it supports. Sources in order: the
-// catalogue entry for the model, then the engine's own facts (a loaded vision
-// projector, the chat template's tool section), then the hosted provider's
-// model listing. A fact no source states is absent, never guessed. Display
-// data; it grants nothing.
+// controls, the chat@3 extension names it supports and, for a speech alias, the
+// voices it speaks. tools_strict is true when it holds a tool's arguments to
+// that tool's schema for a strict tool, tools_required when it honours a
+// required or named tool choice, and tools_parallel when it takes parallel tool
+// calls; abstraction.inference/chat@3 passes each of these to a model that
+// states it and refuses it otherwise. Sources in order: the catalogue entry for
+// the model, then the engine's own facts (a loaded vision projector, the chat
+// template's tool section), then the hosted provider's model listing. A fact no
+// source states is absent, never guessed. Display data; it grants nothing.
 export interface ModelCapabilities {
   input: string[];
   output: string[];
@@ -236,6 +272,10 @@ export interface ModelCapabilities {
   structuredOutput: boolean | undefined;
   reasoning: ReasoningSupport | null;
   extensions: string[];
+  voices: Voice[];
+  toolsStrict: boolean | undefined;
+  toolsRequired: boolean | undefined;
+  toolsParallel: boolean | undefined;
 }
 
 // An explicit configured content-object-to-engine association from the accepted
@@ -292,7 +332,8 @@ export interface Observation {
 // profile without a context window. input is context minus the request's
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
-// the family's display name as in Family.
+// the family's display name as in Family. output is the smallest output_length
+// across the counted aliases that state one, 0 when none does.
 export interface Offer {
   family: string;
   names: string[];
@@ -302,6 +343,7 @@ export interface Offer {
   input: bigint;
   unknown: string[];
   title: string;
+  output: bigint;
 }
 
 // One long-poll Offer reading. Exactly offered carries observation, offers and
@@ -374,6 +416,28 @@ export declare class Refusal extends Error {
   offset: number;
 }
 
+// One model a host holds loaded now, as its host reports it. model is a name in
+// the host's resident list. cards are the abstraction.resource/table@1
+// resources the model occupies, card:<n>, one per card. bytes is the memory the
+// host reports the model holds. last_used is when a request last used it.
+// unload_at is when the host unloads it if nothing uses it: last_used plus the
+// holder's idle time for OA's model host, and the host's own expiry for any
+// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+// the model and lent it to the engine, and engine when the engine read the
+// model file itself; load_reason is then the one-line reason the loan was not
+// made. Each host adapter fills what its host reports and omits the rest.
+// Display data; abstraction.resource/table@1 stays the authority for holds and
+// accounting.
+export interface ResidentModel {
+  model: string;
+  cards: string[];
+  bytes: bigint;
+  lastUsed: string;
+  unloadAt: string;
+  loadedBy: string;
+  loadReason: string;
+}
+
 /** Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router. */
 export declare class RouterClient {
   constructor(transport: FrameTransport);
@@ -389,6 +453,9 @@ export declare class RouterClient {
   offer(request: OfferRequest): Promise<OfferSnapshot>;
   /** Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and declaration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11. */
   observeOffer(request: OfferRequest, cursor: string, waitMs: bigint): Promise<OfferObservation>;
+  /** Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and declaration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method. */
+  observeHosts(after: string, waitMs: bigint): Promise<HostsObservation>;
+  observeHostsPages(after: string, waitMs: bigint): AsyncIterableIterator<HostsObservation>;
 }
 
 export declare const RouterService: Readonly<{ wireName: "abstraction.router/router@1"; Client: typeof RouterClient }>;
@@ -400,6 +467,16 @@ export declare class ServiceError extends Error {
 
 export type ServiceErrorCode = (typeof ServiceErrorCode)[keyof typeof ServiceErrorCode];
 export declare const ServiceErrorCode: Readonly<{ HandlerError: "handler_error"; InvalidResult: "invalid_result"; UnknownVersion: "unknown_version"; UnknownService: "unknown_service"; UnknownMethod: "unknown_method"; WrongMode: "wrong_mode"; Internal: "internal"; InvalidRequest: "invalid_request"; CallerRefused: "caller_refused"; UnknownOperation: "unknown_operation"; Unavailable: "unavailable"; Forbidden: "forbidden" }>;
+
+// One voice a speech alias speaks. id is what abstraction.inference/speech@1
+// SpeechRequest voice takes for this alias. name is its display name, empty
+// when the provider states none. languages are the BCP 47 tags it speaks, in
+// the provider's order; empty when unstated. Display data; it grants nothing.
+export interface Voice {
+  id: string;
+  name: string;
+  languages: string[];
+}
 
 export declare const credentialConsumers: readonly ["abstraction.router/router@1"];
 
@@ -426,6 +503,8 @@ export declare function newFamily(): Family;
 export declare function newHostAllowance(): HostAllowance;
 
 export declare function newHostState(): HostState;
+
+export declare function newHostsObservation(): HostsObservation;
 
 export declare function newHostsSnapshot(): HostsSnapshot;
 
@@ -455,7 +534,15 @@ export declare function newPickResult(): PickResult;
 
 export declare function newReasoningSupport(): ReasoningSupport;
 
+export declare function newResidentModel(): ResidentModel;
+
+export declare function newVoice(): Voice;
+
 export declare const profiles: readonly ["chat", "embed", "transcription", "speech", "image", "live", "video"];
+
+export declare function resolveRouter(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<RouterClient>;
+
+export declare const routerContract: "abstraction.router/router@1";
 
 export declare const routerErrorCodes: readonly ["internal", "invalid_request", "caller_refused", "unknown_operation", "unavailable", "forbidden"];
 

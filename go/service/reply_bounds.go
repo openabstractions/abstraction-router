@@ -2,7 +2,8 @@ package service
 
 import (
 	"errors"
-	"log"
+	"log/slog"
+	"slices"
 
 	identityapi "github.com/openabstractions/abstraction-identity/go/abstraction/identity/api"
 	"github.com/openabstractions/abstraction-identity/go/replyfit"
@@ -21,13 +22,41 @@ var errReplyBytes = errors.New("reply_bytes")
 // every list is unavailable with reason field:<path>:<why>.
 func fitReply[T any](method string, value T) (T, error) {
 	fitted, err := replyfit.Fit(value, func(v T) error { return checkReply(v) }, func(line string) {
-		log.Printf("router %s reply: %s", method, line)
+		slog.Warn("router reply fitted", "method", method, "field", line)
 	})
 	if err != nil {
-		log.Printf("router %s reply: %v", method, err)
+		slog.Warn("router reply unavailable", "method", method, "error", err.Error())
 		return fitted, &wire.ServiceError{Code: CodeUnavailable, Message: err.Error()}
 	}
 	return fitted, nil
+}
+
+// fitModelsReply lets offers supplement an ordinary Models reply only if its
+// complete wire value fits. Removing an overlay retains the ordinary order.
+func fitModelsReply(value wire.ModelsSnapshot) (wire.ModelsSnapshot, error) {
+	if !slices.ContainsFunc(value.Models, func(f wire.Family) bool { return len(f.Offered) != 0 }) {
+		return fitReply("Models", value)
+	}
+	if checkReply(value) == nil {
+		return value, nil
+	}
+	base := make([]wire.Family, 0, len(value.Models))
+	for _, family := range value.Models {
+		// Survey's ordinary families carry at least one alias, and may also
+		// carry provenance. composeOfferedFamilies adds no inventory facts.
+		if len(family.Offered) != 0 && len(family.Names) == 0 && len(family.HeldIn) == 0 &&
+			len(family.Objects) == 0 && len(family.Components) == 0 && family.FamilySource == "" {
+			continue
+		}
+		family.Offered = nil
+		base = append(base, family)
+	}
+	value.Models = base
+	fitted, err := fitReply("Models", value)
+	if err == nil {
+		slog.Warn("router offers omitted from Models reply", "reason", "optional_reply_unavailable")
+	}
+	return fitted, err
 }
 
 // checkReply uses the generated writer, result validation and complete reply

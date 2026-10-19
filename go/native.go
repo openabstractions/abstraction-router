@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go-core/go/abstraction/facade"
+	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 )
 
@@ -26,7 +28,8 @@ const WireImageEngine = "oa-image-engine"
 const nativeFrameBytes = 1 << 20
 
 type nativeLink struct {
-	transport listen.FrameClient
+	transport     listen.FrameClient
+	serverProcess func() (identity.Process, bool)
 	// loaded is the context each resident model was loaded with, as the
 	// provider's last description stated it.
 	mu     sync.Mutex
@@ -112,25 +115,31 @@ func NewNative(name, endpoint string, expected listen.ServerExpectation, models,
 	listed, byProfile := DeclaredModels(models, h.HostProfiles())
 	h.ScopeModels(byProfile)
 	h.installed = func(context.Context, *Host) ([]string, error) { return slices.Clone(listed), nil }
-	h.resident = func(ctx context.Context, h *Host) ([]string, error) {
-		names, contexts, err := describeResidents(ctx, transport, h.Chat)
-		h.native.setLoaded(contexts)
+	h.residentDetail = func(ctx context.Context, h *Host) ([]string, []ResidentModel, error) {
+		transport, _ := h.NativeTransport()
+		stated, err := describeResidents(ctx, transport, h.Chat)
+		h.native.setLoaded(stated.contexts)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// A provider states residency only for models it declared
 		// (ROUTE-D14); any other name is left out.
 		declared := []string{}
-		for _, name := range names {
+		for _, name := range stated.names {
 			if slices.Contains(listed, name) {
 				declared = append(declared, name)
 			}
 		}
-		return declared, nil
+		return declared, stated.models, nil
+	}
+	h.resident = func(ctx context.Context, h *Host) ([]string, error) {
+		names, _, err := h.residentDetail(ctx, h)
+		return names, err
 	}
 	// The provider states each model's capabilities on its chat@3 service
 	// (CapabilityFacts); a provider without that service states none.
 	h.ReportCapabilities(func(ctx context.Context, names []string) map[string]*ModelCapabilities {
+		transport, _ := h.NativeTransport()
 		return describeCapabilities(ctx, transport)
 	})
 	return h, nil
@@ -146,8 +155,29 @@ func WithSurveyReady(ready func() bool) NativeOption {
 	return NativeOption{apply: func(h *Host) { h.surveyReady = ready }}
 }
 
+// WithServerProcess supplies the provider owner's live process identity for
+// each native transport. An absent process refuses the connection while
+// retaining the host's native transport support.
+func WithServerProcess(current func() (identity.Process, bool)) NativeOption {
+	return NativeOption{apply: func(h *Host) {
+		h.native.serverProcess = current
+		if current == nil {
+			h.native.serverProcess = func() (identity.Process, bool) { return identity.Process{}, false }
+		}
+	}}
+}
+
 // describeResidents reads a provider's stated residency; tests replace it.
 var describeResidents = describedResidents
+
+// statedResidency is what a native provider's description states about the
+// models it holds loaded: their names, each one's loaded context, and the
+// facts it states beside each name (ResidentModelCapabilities).
+type statedResidency struct {
+	names    []string
+	contexts map[string]int64
+	models   []ResidentModel
+}
 
 // ResidentCapability is the display fact a native provider's endpoint
 // description states on its chat service for the models it holds loaded
@@ -162,14 +192,87 @@ const residentLimit = 16
 // residentReadBudget bounds the survey's description call to one provider.
 const residentReadBudget = 3 * time.Second
 
+// EngineBindingCapability is the display fact a provider's endpoint
+// description states for each engine it launches on this machine:
+// "engine.<id>.binding" holds the engine's binding kind by its wire word and
+// "engine.<id>.binding_reason" its recorded reason, <id> the engine's
+// EngineFact id (architect ruling 2026-11-28 B, amendment). The runtime sets
+// them on the router Engine with that id. They are display facts and grant
+// nothing.
+const EngineBindingCapability = "engine"
+
+// The keys that follow an engine's key, "engine.<id>.<fact>".
+const (
+	engineBindingFact       = "binding"
+	engineBindingReasonFact = "binding_reason"
+	// displayKeyLimit and displayValueLimit are registration's DisplayKey and
+	// DisplayValue bounds.
+	displayKeyLimit   = 64
+	displayValueLimit = 256
+)
+
+// EngineBindingCapabilities is the capability map stating each engine's
+// binding and reason, in order, while the map stays within the endpoint's 32
+// entries. An engine without an id or a binding states nothing. An engine
+// whose keys would exceed a display key, or whose binding or reason exceeds a
+// display value, is left out with one log line.
+func EngineBindingCapabilities(engines []Engine) map[string]string {
+	out := map[string]string{}
+	for _, e := range engines {
+		if e.ID == "" || e.Binding == "" {
+			continue
+		}
+		key := EngineBindingCapability + "." + e.ID + "."
+		if len(key)+len(engineBindingReasonFact) > displayKeyLimit || len(e.Binding) > displayValueLimit || len(e.BindingReason) > displayValueLimit {
+			slog.Warn("engine binding facts over the display bounds; left out", "engine", e.ID)
+			continue
+		}
+		need := 1
+		if e.BindingReason != "" {
+			need = 2
+		}
+		if len(out)+need > capabilityEntryLimit {
+			break
+		}
+		out[key+engineBindingFact] = e.Binding
+		if e.BindingReason != "" {
+			out[key+engineBindingReasonFact] = e.BindingReason
+		}
+	}
+	return out
+}
+
+// ParseEngineBindingCapabilities reads the engines EngineBindingCapabilities
+// stated, each with its id, binding and reason, in id order. A stated reason
+// without its binding states no engine.
+func ParseEngineBindingCapabilities(capabilities map[string]string) []Engine {
+	var out []Engine
+	for key, binding := range capabilities {
+		rest, ok := strings.CutPrefix(key, EngineBindingCapability+".")
+		if !ok {
+			continue
+		}
+		id, ok := strings.CutSuffix(rest, "."+engineBindingFact)
+		if !ok || id == "" || binding == "" {
+			continue
+		}
+		out = append(out, Engine{ID: id, Binding: binding,
+			BindingReason: capabilities[EngineBindingCapability+"."+id+"."+engineBindingReasonFact]})
+	}
+	slices.SortFunc(out, func(a, b Engine) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
 // ResidentCapabilities is the capability map stating names as resident, at
 // most residentLimit of them in order; a name longer than a display value
-// is left out.
-func ResidentCapabilities(names []string) map[string]string {
-	out := map[string]string{}
+// is left out. The engines' binding facts (EngineBindingCapabilities) enter
+// the map first and count against its 32 entries.
+func ResidentCapabilities(names []string, engines ...Engine) map[string]string {
+	out := EngineBindingCapabilities(engines)
 	count := 0
 	for _, name := range names {
-		if count == residentLimit {
+		// One entry stays free for the count.
+		if count == residentLimit || len(out)+1 >= capabilityEntryLimit {
 			break
 		}
 		if name == "" || len(name) > 256 {
@@ -189,13 +292,106 @@ const ResidentContextCapability = "context"
 // ResidentContextCapabilities is ResidentCapabilities with, beside each
 // stated name whose context is known, that context, while the map stays
 // within the endpoint's 32 entries.
-func ResidentContextCapabilities(names []string, contexts map[string]int64) map[string]string {
-	out := ResidentCapabilities(names)
+func ResidentContextCapabilities(names []string, contexts map[string]int64, engines ...Engine) map[string]string {
+	out := ResidentCapabilities(names, engines...)
 	count, _ := strconv.Atoi(out[ResidentCapability])
 	for i := 1; i <= count && len(out) < 32; i++ {
 		key := ResidentCapability + "." + strconv.Itoa(i)
 		if tokens := contexts[out[key]]; tokens > 0 {
 			out[key+"."+ResidentContextCapability] = strconv.FormatInt(tokens, 10)
+		}
+	}
+	return out
+}
+
+// The keys that follow a resident's key, "resident.<n>.<fact>", for the
+// facts ResidentModelCapabilities states: the card:<n> resources it occupies
+// joined by commas, its bytes, its last use and unload time in RFC 3339, and
+// what loaded it with the reason.
+const (
+	ResidentCardsCapability      = "cards"
+	ResidentBytesCapability      = "bytes"
+	ResidentLastUsedCapability   = "last_used"
+	ResidentUnloadAtCapability   = "unload_at"
+	ResidentLoadedByCapability   = "loaded_by"
+	ResidentLoadReasonCapability = "load_reason"
+)
+
+// ResidentModelCapabilities is ResidentContextCapabilities with, beside each
+// stated name, the facts models state for it, while the map stays within the
+// endpoint's 32 entries. A fact that is zero, or a card list longer than a
+// display value, is left out.
+func ResidentModelCapabilities(names []string, contexts map[string]int64, models []ResidentModel, engines ...Engine) map[string]string {
+	out := ResidentContextCapabilities(names, contexts, engines...)
+	count, _ := strconv.Atoi(out[ResidentCapability])
+	byName := make(map[string]ResidentModel, len(models))
+	for _, m := range models {
+		byName[m.Model] = m
+	}
+	for i := 1; i <= count; i++ {
+		key := ResidentCapability + "." + strconv.Itoa(i)
+		m, ok := byName[out[key]]
+		if !ok {
+			continue
+		}
+		put := func(fact, value string) {
+			if value != "" && len(value) <= 256 && len(out) < 32 {
+				out[key+"."+fact] = value
+			}
+		}
+		put(ResidentCardsCapability, strings.Join(m.Cards, ","))
+		if m.Bytes > 0 {
+			put(ResidentBytesCapability, strconv.FormatInt(m.Bytes, 10))
+		}
+		if !m.LastUsed.IsZero() {
+			put(ResidentLastUsedCapability, m.LastUsed.UTC().Format(time.RFC3339Nano))
+		}
+		if !m.UnloadAt.IsZero() {
+			put(ResidentUnloadAtCapability, m.UnloadAt.UTC().Format(time.RFC3339Nano))
+		}
+		put(ResidentLoadedByCapability, m.LoadedBy)
+		put(ResidentLoadReasonCapability, m.LoadReason)
+	}
+	return out
+}
+
+// ParseResidentModelCapabilities reads the facts ResidentModelCapabilities
+// stated, one ResidentModel per stated name that carries any, in stated
+// order; a missing or malformed fact states none.
+func ParseResidentModelCapabilities(capabilities map[string]string) []ResidentModel {
+	count, err := strconv.Atoi(capabilities[ResidentCapability])
+	if err != nil || count < 0 || count > residentLimit {
+		return nil
+	}
+	var out []ResidentModel
+	for i := 1; i <= count; i++ {
+		key := ResidentCapability + "." + strconv.Itoa(i)
+		m := ResidentModel{Model: capabilities[key]}
+		if m.Model == "" || slices.ContainsFunc(out, func(o ResidentModel) bool { return o.Model == m.Model }) {
+			continue
+		}
+		for _, card := range strings.Split(capabilities[key+"."+ResidentCardsCapability], ",") {
+			if card = strings.TrimSpace(card); card != "" && !slices.Contains(m.Cards, card) {
+				m.Cards = append(m.Cards, card)
+			}
+		}
+		if bytes, err := strconv.ParseInt(capabilities[key+"."+ResidentBytesCapability], 10, 64); err == nil && bytes > 0 {
+			m.Bytes = bytes
+		}
+		if at, err := time.Parse(time.RFC3339Nano, capabilities[key+"."+ResidentLastUsedCapability]); err == nil {
+			m.LastUsed = at
+		}
+		if at, err := time.Parse(time.RFC3339Nano, capabilities[key+"."+ResidentUnloadAtCapability]); err == nil {
+			m.UnloadAt = at
+		}
+		if by := capabilities[key+"."+ResidentLoadedByCapability]; by == LoadedByOA || by == LoadedByEngine {
+			m.LoadedBy = by
+			if by == LoadedByEngine {
+				m.LoadReason = capabilities[key+"."+ResidentLoadReasonCapability]
+			}
+		}
+		if len(m.Cards) > 0 || m.Bytes > 0 || !m.LastUsed.IsZero() || !m.UnloadAt.IsZero() || m.LoadedBy != "" {
+			out = append(out, m)
 		}
 	}
 	return out
@@ -239,23 +435,25 @@ func ParseResidentCapabilities(capabilities map[string]string) (names []string, 
 
 // describedResidents asks the provider for its endpoint description and
 // reads the residency its chat service states, with each resident's loaded
-// context where it states one.
-func describedResidents(ctx context.Context, transport listen.FrameClient, chat string) ([]string, map[string]int64, error) {
+// context and facts where it states them.
+func describedResidents(ctx context.Context, transport listen.FrameClient, chat string) (statedResidency, error) {
 	ctx, cancel := context.WithTimeout(ctx, residentReadBudget)
 	defer cancel()
 	description, err := facade.NewEndpointClient(transport.WithContext(ctx)).Describe()
+	noteSurveySourceRead(ctx, err == nil && description.Outcome == facade.DescriptionOutcomeDescribed)
 	if err != nil {
-		return nil, nil, fmt.Errorf("native residency unreported: %w", err)
+		return statedResidency{}, fmt.Errorf("native residency unreported: %w", err)
 	}
 	for _, service := range description.Services {
 		if service.Contract != chat {
 			continue
 		}
 		if names, ok := ParseResidentCapabilities(service.Capabilities); ok {
-			return names, ParseResidentContextCapabilities(service.Capabilities), nil
+			return statedResidency{names: names, contexts: ParseResidentContextCapabilities(service.Capabilities),
+				models: ParseResidentModelCapabilities(service.Capabilities)}, nil
 		}
 	}
-	return nil, nil, errors.New("native residency unreported")
+	return statedResidency{}, errors.New("native residency unreported")
 }
 
 // ChatV3Contract is the chat@3 service whose description states a native
@@ -376,5 +574,15 @@ func (h *Host) NativeTransport() (listen.FrameClient, bool) {
 	if h.native == nil {
 		return listen.FrameClient{}, false
 	}
-	return h.native.transport, true
+	transport := h.native.transport
+	if current := h.native.serverProcess; current != nil {
+		expected := *transport.Server
+		process, ok := current()
+		if !ok {
+			process = identity.Process{}
+		}
+		expected.Process = &process
+		transport.Server = &expected
+	}
+	return transport, true
 }

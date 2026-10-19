@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -34,9 +35,13 @@ import (
 
 type snapshot struct {
 	at       time.Time
+	heldGen  uint64
 	hosts    []HostState
 	families []Family
-	pick     map[string]map[string]string
+	// Offers have their own freshness proof and never enter route selection.
+	offeredFamilies []Family
+	offersCurrent   func() bool
+	pick            map[string]map[string]string
 	// profiles holds, per host and model name, the profiles the host's own
 	// metadata reports; a name absent here is judged by its host's profiles.
 	profiles map[string]map[string][]string
@@ -50,6 +55,8 @@ type snapshot struct {
 	aliasFamily map[string]string
 	// unstaged contains native recipe models whose storage evidence is incomplete.
 	unstaged map[string]map[string]bool
+	// offerable is the host occurrence's admitted state read by passive observers.
+	offerable map[surveySourceKey]bool
 }
 
 func (s snapshot) installed(host, model string) bool { return !s.unstaged[host][model] }
@@ -64,6 +71,15 @@ func (s snapshot) familyOf(name string) string {
 }
 
 type Router struct {
+	// OnSourceRead reports a committed explicit source read or a demand read
+	// that recovers a previously unanswered source. Its argument is false for
+	// an incomplete reading. Set it before using the Router.
+	OnSourceRead func(complete bool)
+
+	// ReadingEvery bounds a local or answering paired host's cached reading.
+	// Set it before using the Router; zero uses DefaultReadingEvery.
+	ReadingEvery time.Duration
+
 	// surveyClient is immutable after construction and applies only to this
 	// router's local host reads. Nil retains the ordinary shared client.
 	surveyClient  *http.Client
@@ -73,24 +89,30 @@ type Router struct {
 	heldMu        sync.Mutex
 	// held is what the storage inventory says this machine holds, whatever any
 	// host serves (held.go).
-	held        []HeldObject
+	held    []HeldObject
+	heldGen atomic.Uint64
+	// heldDemand is told each time a survey is asked for (SetHeldDemand).
+	heldDemand  atomic.Pointer[func()]
 	residencyMu sync.Mutex
 	// residency is where this router reads who holds the card (residency.go).
-	residency         ResidencySource
-	mu                sync.Mutex
-	snap              snapshot
-	familyTitleLookup func(string) string
-	// flight is the survey in progress, shared by every caller that arrives
-	// while it runs and needs no more than it reads; nil when none runs.
-	// Guarded by mu.
-	flight *surveyFlight
+	residency           *residencyOccurrence
+	mu                  sync.Mutex
+	snap                snapshot
+	familyTitleLookup   func(string) string
+	modelOffers         *modelOffersSource
+	failedSurveySources map[surveySourceKey]bool
+	// Each exact owner lifetime shares one flight. The nil key represents
+	// the ordinary, unscoped survey. Guarded by mu.
+	flights         map[*surveyLifetime]*surveyFlight
+	hostReads       map[hostReadOccurrence]*hostSurveyWork
+	pairedOffers    map[surveySourceKey]*pairedOfferWork
+	credentialEpoch map[string]uint64
 	// surveyGen numbers each survey as it starts and snapGen is the number of
 	// the survey whose snapshot is committed: an older survey that finishes
 	// later never replaces a newer snapshot. hostsGen counts SetHosts calls;
 	// a survey started before the latest one is never joined. Guarded by mu.
 	surveyGen, snapGen, hostsGen uint64
-	// cadence is each host's last read and its failures, for the clock's
-	// per-kind cadence (survey.go).
+	// cadence holds each host's last observation and attempt (survey.go).
 	cadence cadence
 	asked   []Ask
 	apply   Applier
@@ -99,6 +121,33 @@ type Router struct {
 	standing HostedStandingReader
 	// observers are ObserveOffer's shared readings and renewal (observe.go).
 	observers offerObservers
+	// hostsObservers are ObserveHosts' gate and epoch (observe_hosts.go).
+	hostsObservers hostsObservers
+	// self reports a local server base address this router's own runtime
+	// answers at (SetSelf); nil when it answers at none.
+	self atomic.Pointer[func(base string) bool]
+}
+
+// WhySelf is the why of a local host whose address is the runtime's own
+// window: the router does not read it, and it reads up=false (inference
+// ruling 39: the standard-port window on 127.0.0.1:11434).
+const WhySelf = "self"
+
+// SetSelf names the local server addresses this router's own runtime answers
+// at now. A local host whose base self reports is not read: it reads
+// up=false with why WhySelf, since no other server can listen there. Nil
+// clears it.
+func (r *Router) SetSelf(self func(base string) bool) {
+	if self == nil {
+		r.self.Store(nil)
+		return
+	}
+	r.self.Store(&self)
+}
+
+func (r *Router) isSelf(base string) bool {
+	self := r.self.Load()
+	return self != nil && base != "" && (*self)(base)
 }
 
 // Hosts are the hosts this router reads, in preference order.
@@ -112,16 +161,38 @@ func (r *Router) Hosts() []*Host {
 // configuration changed while it runs. The last survey's inventory stays
 // readable until the next Survey, and Route considers only the new hosts.
 func (r *Router) SetHosts(hosts ...*Host) {
-	r.hostsMu.Lock()
-	r.hosts = append([]*Host(nil), hosts...)
-	r.hostsMu.Unlock()
 	r.mu.Lock()
+	r.hostsMu.Lock()
+	prior := r.hosts
+	r.hosts = append([]*Host(nil), hosts...)
 	r.hostsGen++
 	hostsGen := r.hostsGen
-	r.mu.Unlock()
+	r.hostsMu.Unlock()
+	r.snap.offeredFamilies, r.snap.offersCurrent = nil, nil
+	if len(r.failedSurveySources) != 0 {
+		retained := make(map[surveySourceKey]bool)
+		for _, h := range hosts {
+			if h == nil {
+				continue
+			}
+			key := surveyKey(h)
+			if r.failedSurveySources[key] {
+				retained[key] = true
+			}
+		}
+		r.failedSurveySources = retained
+	}
 	// A pairing or declaration change resets every host's cadence.
 	r.cadence.reset(hostsGen)
+	r.invalidatePairedOffers(prior, hosts)
+	for name := range r.credentialEpoch {
+		if !slices.ContainsFunc(hosts, func(h *Host) bool { return h != nil && h.Name == name }) {
+			delete(r.credentialEpoch, name)
+		}
+	}
+	r.mu.Unlock()
 	r.renew()
+	r.hostsAdvanced()
 }
 
 func New(hosts ...*Host) *Router { return &Router{hosts: hosts} }
@@ -144,6 +215,22 @@ func (r *Router) SetFamilyTitleLookup(lookup func(string) string) {
 	r.mu.Lock()
 	r.familyTitleLookup = lookup
 	r.mu.Unlock()
+}
+
+type modelOffersSource func(context.Context, []*Host, []HeldObject) ([]ModelEngine, func() bool, error)
+
+// SetModelOffersSource supplies model offers from the Registry owner for this Router.
+// A survey calls the source without Router locks. Its freshness predicate reads
+// only published in-process state and may be checked during publication.
+func (r *Router) SetModelOffersSource(read func(context.Context, []*Host, []HeldObject) ([]ModelEngine, func() bool, error)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.snap.offeredFamilies, r.snap.offersCurrent = nil, nil
+	r.modelOffers = nil
+	if read != nil {
+		source := modelOffersSource(read)
+		r.modelOffers = &source
+	}
 }
 
 func (r *Router) familyTitle(family string) string {
@@ -186,24 +273,73 @@ func (r *Router) Survey() {
 }
 
 // SurveyContext reads every host once for one caller, joining a survey of
-// every host already in flight. Cancellation reaches each listing request and
-// leaves the previous snapshot intact.
+// every host already in flight for the same lifetime. Cancellation reaches
+// each listing request and leaves the previous snapshot intact.
 func (r *Router) SurveyContext(ctx context.Context) error {
 	return r.freshSurvey(ctx)
 }
 
+type demandSurveyKey struct{}
+type remoteSurveyKey struct{}
+
+var errPeerSurveyInProgress = errors.New("router: paired survey already depends on this source")
+
+type surveyReadKey struct{}
+
+// The composition passes this opaque token under the exact Router instance.
+// Its context supplies only the owner lifetime and the exact private scope
+// used by the local transport.
+type surveyLifetime = struct{ context.Context }
+
+const (
+	surveySourceUnobserved uint32 = iota
+	surveySourceUnanswered
+	surveySourceAnswered
+)
+
+func noteSurveySourceRead(ctx context.Context, answered bool) {
+	if read, ok := ctx.Value(surveyReadKey{}).(*atomic.Uint32); ok {
+		recordSurveySourceRead(read, answered)
+	}
+}
+
+func recordSurveySourceRead(read *atomic.Uint32, answered bool) {
+	if answered {
+		read.Store(surveySourceAnswered)
+	} else {
+		read.Store(surveySourceUnanswered)
+	}
+}
+
 // readHost reads one host: its listing, residency, profiles and contexts,
-// or why it could not.
-func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
+// or why it could not. Only the authoritative listing or native Describe
+// carries the source observation. Supplemental calls keep the plain context.
+func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint32) hostRead {
 	if r.surveyClient != nil && !h.Hosted {
 		ctx = context.WithValue(ctx, surveyHTTPClientKey{}, r.surveyClient)
+	}
+	primary := ctx
+	if sourceRead != nil {
+		primary = context.WithValue(ctx, surveyReadKey{}, sourceRead)
+	}
+	finishListing := func(answered bool) {
+		if sourceRead != nil && sourceRead.Load() != surveySourceUnobserved {
+			// A listing can require several reads. Its completed result,
+			// not any intermediate success, determines source health.
+			recordSurveySourceRead(sourceRead, answered)
+		}
 	}
 	s := HostState{Host: h.Name, Base: h.Base, Servable: h.Servable(), Hosted: h.Hosted, Wire: h.Wire, Credential: h.Credential, DeclaredBy: h.DeclaredBy,
 		Profiles: h.HostProfiles(), Domain: h.Domain, Engines: h.Engines}
 	if h.Hosted {
+		if why := h.UnavailableReasonContext(ctx); why != "" {
+			s.Servable, s.Why, s.AvailabilityCause = false, why, AvailabilityConfiguration
+			return hostRead{state: s}
+		}
 		// A paired runtime's listing and its host list share one 15 s budget.
 		remoteDeadline := time.Now().Add(15 * time.Second)
-		installed, listed, why, cause := r.readHosted(ctx, h)
+		installed, listed, why, cause := r.readHosted(primary, h)
+		finishListing(why == "")
 		if why != "" {
 			s.Why = why
 			s.AvailabilityCause = cause
@@ -234,7 +370,25 @@ func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
 		}
 		return out
 	}
-	installed, err := h.installed(ctx, h)
+	if r.isSelf(h.Base) {
+		s.Why, s.AvailabilityCause = WhySelf, AvailabilityConfiguration
+		return hostRead{state: s}
+	}
+	listingCtx := primary
+	if h.native != nil {
+		listingCtx = ctx
+	}
+	if h.installed == nil {
+		// A declaration-only host has no listing route. It reads as down
+		// with its reason instead of failing the survey.
+		finishListing(false)
+		s.Why, s.AvailabilityCause = "engine:unlisted:"+h.Name, AvailabilityConfiguration
+		return hostRead{state: s}
+	}
+	installed, err := h.installed(listingCtx, h)
+	if h.native == nil {
+		finishListing(err == nil)
+	}
 	if err != nil {
 		s.Why = err.Error()
 		s.AvailabilityCause = causeOf(err)
@@ -244,7 +398,7 @@ func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
 		}
 		return hostRead{state: s}
 	}
-	if why := h.UnavailableReason(); why != "" {
+	if why := h.UnavailableReasonContext(ctx); why != "" {
 		// The host's models stay listed, not servable, with its reason; it
 		// is not asked for residency.
 		s.Servable, s.Why, s.AvailabilityCause, s.Installed = false, why, AvailabilityConfiguration, len(installed)
@@ -260,7 +414,19 @@ func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
 	// or one that is briefly unreachable on that route alone, still has
 	// its installed list. Resident stays unset and Why names what
 	// failed; the installed list is not discarded for it.
-	resident, err := h.resident(ctx, h)
+	var resident []string
+	var details []ResidentModel
+	residentCtx := ctx
+	if h.native != nil {
+		residentCtx = primary
+	}
+	if h.residentDetail != nil {
+		resident, details, err = h.residentDetail(residentCtx, h)
+	} else if h.resident != nil {
+		resident, err = h.resident(residentCtx, h)
+	} else {
+		err = errors.New("engine:no_residency:" + h.Name)
+	}
 	if err != nil {
 		s.Why = err.Error()
 		read := hostRead{state: s, installed: installed, profiles: h.declaredProfiles(installed),
@@ -273,6 +439,7 @@ func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
 		return read
 	}
 	s.Resident = resident
+	s.Residents = residentsOf(details, resident)
 	var profiles map[string][]string
 	var contexts map[string]modelContext
 	modelNames := append(slices.Clone(installed), resident...)
@@ -301,6 +468,31 @@ func (r *Router) readHost(ctx context.Context, h *Host) hostRead {
 		capabilities: surveyedCapabilities(h, modelNames, h.reportedCapabilities(ctx, modelNames), nil)}
 }
 
+// residentsOf keeps the details whose model is one of resident, one per
+// model, at most 256 (router.thrift HostState.residents), each within
+// ResidentModel's bounds: a model name of 1..256 bytes and at most 64 cards
+// of 1..64 bytes. A detail past them is display data and is left out.
+func residentsOf(details []ResidentModel, resident []string) []ResidentModel {
+	var out []ResidentModel
+	for _, d := range details {
+		if len(out) == 256 {
+			break
+		}
+		if d.Model == "" || len(d.Model) > 256 || !slices.Contains(resident, d.Model) || slices.ContainsFunc(out, func(o ResidentModel) bool { return o.Model == d.Model }) {
+			continue
+		}
+		var cards []string
+		for _, card := range d.Cards {
+			if len(cards) < 64 && card != "" && len(card) <= 64 {
+				cards = append(cards, card)
+			}
+		}
+		d.Cards = cards
+		out = append(out, d)
+	}
+	return out
+}
+
 // reportedCapabilities are the facts h's owner reports for names, or none.
 func (h *Host) reportedCapabilities(ctx context.Context, names []string) map[string]*ModelCapabilities {
 	if h.modelCapabilities == nil {
@@ -309,47 +501,86 @@ func (h *Host) reportedCapabilities(ctx context.Context, names []string) map[str
 	return h.modelCapabilities(ctx, h, names)
 }
 
-// survey reads the hosts in parallel and commits the snapshot when no newer
-// survey committed first. full reads every host; the clock's survey (full
-// false) reads only the hosts its cadence says are due and keeps each other
-// host's last read (survey.go).
-func (r *Router) survey(ctx context.Context, full bool) error {
-	if err := ctx.Err(); err != nil {
+// survey reads the admitted hosts in parallel, carrying forward the other
+// observations, and commits only for the current host generation.
+func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead func(bool)) error {
+	if err := flight.contextErr(ctx); err != nil {
 		return err
 	}
-	r.mu.Lock()
-	r.surveyGen++
-	gen, hostsGen := r.surveyGen, r.hostsGen
-	r.mu.Unlock()
-	now := time.Now()
-	hosts := r.Hosts()
+	gen, hostsGen, hosts, now := flight.gen, flight.hostsGen, flight.hosts, flight.started
 	reads := make([]hostRead, len(hosts))
-	fresh := make([]bool, len(hosts))
-	var wg sync.WaitGroup
+	late := make([]bool, len(hosts))
+	oldest := now
+	var sourceReads []uint32
+	if onSourceRead != nil {
+		sourceReads = make([]uint32, len(hosts))
+	}
+	readCtx, cancel := ctx, func() {}
+	if flight.demand {
+		readCtx, cancel = context.WithDeadline(ctx, flight.readDeadline)
+	}
+	defer cancel()
+	work := make([]*hostSurveyWork, len(hosts))
+	started := make([]bool, len(hosts))
+	readAt := make([]time.Time, len(hosts))
 	for i, h := range hosts {
-		if !full {
-			if kept, ok := r.cadence.kept(h, now); ok {
-				reads[i] = kept
-				continue
+		if !flight.selected[i] {
+			reads[i] = flight.previous[i].read
+			continue
+		}
+		work[i], started[i] = r.startHostSurvey(readCtx, h, flight, onSourceRead != nil)
+		late[i] = work[i] == nil
+		if flight.remote && late[i] && h.remote != nil && readCtx.Err() == nil {
+			return errPeerSurveyInProgress
+		}
+	}
+	for i, candidate := range work {
+		if candidate == nil {
+			continue
+		}
+		ready := false
+		select {
+		case <-candidate.done:
+			ready = true
+		case <-readCtx.Done():
+			select {
+			case <-candidate.done:
+				ready = true
+			default:
 			}
 		}
-		fresh[i] = true
-		wg.Add(1)
-		go func(i int, h *Host) {
-			defer wg.Done()
-			if ctx.Err() != nil {
-				return
+		late[i] = !ready || !candidate.complete
+		if !late[i] {
+			reads[i], readAt[i] = candidate.read, candidate.started
+			if sourceReads != nil {
+				sourceReads[i] = candidate.source
 			}
-			reads[i] = r.readHost(ctx, h)
-		}(i, h)
+		}
 	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
+	if err := flight.contextErr(ctx); err != nil {
 		return err
 	}
+	// A demand read that observed nothing of a host, for example because
+	// another owner's read of it was in flight, has no reading to publish.
+	// It leaves the committed snapshot in place instead of replacing that
+	// host's reading with an outage nobody saw.
+	unobserved := false
 	for i, h := range hosts {
-		if fresh[i] {
-			r.cadence.record(h, reads[i], gen, hostsGen, now)
+		if late[i] {
+			flight.readIncomplete = true
+			reads[i] = flight.previous[i].read
+			if reads[i].state.Host == "" {
+				unobserved = true
+				reads[i].state = HostState{Host: h.Name, Base: h.Base, Wire: h.Wire, Hosted: h.Hosted,
+					DeclaredBy: h.DeclaredBy, Why: context.DeadlineExceeded.Error()}
+			}
+		}
+		at := readAt[i]
+		if late[i] || !flight.selected[i] {
+			at = flight.previous[i].readAt
+		}
+		if !at.IsZero() && at.Before(oldest) {
+			oldest = at
 		}
 	}
 
@@ -357,7 +588,7 @@ func (r *Router) survey(ctx context.Context, full bool) error {
 	// model is matched to one by the store's own naming (held.go); a model no
 	// descriptor names keeps the host's alias as its family, and the family
 	// says so.
-	held := r.Held()
+	held, heldGen := r.heldView()
 	prov := index(held)
 	// A recipe that names its files by hash is installed only while storage
 	// holds hashed evidence of every one of them, whoever declared it. A
@@ -385,6 +616,12 @@ func (r *Router) survey(ctx context.Context, full bool) error {
 			}
 		}
 	}
+	cadenceReads := reads
+	if len(recipeHost) != 0 {
+		// Cadence keeps the raw listing. The next survey applies the
+		// inventory evidence it sees then, even when it kept this read.
+		reads = slices.Clone(reads)
+	}
 	for i, h := range hosts {
 		if !recipeHost[h.Name] {
 			continue
@@ -395,7 +632,7 @@ func (r *Router) survey(ctx context.Context, full bool) error {
 		reads[i].installed, reads[i].resident = keep(reads[i].installed), keep(reads[i].resident)
 		reads[i].state.Installed = len(reads[i].installed)
 		if len(reads[i].installed) == 0 && len(reads[i].resident) == 0 {
-			reads[i].state.Up, reads[i].state.Servable, reads[i].state.Resident = false, false, nil
+			reads[i].state.Up, reads[i].state.Servable, reads[i].state.Resident, reads[i].state.Residents = false, false, nil, nil
 			reads[i].state.Why = "engine:not_installed:" + h.Name
 			reads[i].state.AvailabilityCause = AvailabilityConfiguration
 		}
@@ -440,8 +677,18 @@ func (r *Router) survey(ctx context.Context, full bool) error {
 				a.Resident = a.Resident || resident
 			} else {
 				context := reads[i].contexts[name]
-				names[key] = &Alias{Host: h.Name, Name: name, Resident: resident, Servable: reads[i].state.Servable, Hosted: h.Hosted, Profiles: reads[i].profiles[name], ContextLength: context.maximum, EffectiveContextLength: context.effective,
-					Capabilities: cloneCapabilities(reads[i].capabilities[name])}
+				output := context.output
+				if output <= 0 {
+					output = max(h.OutputLimits[name], 0)
+				}
+				aliasProfiles, reported := reads[i].profiles[name]
+				if h.Hosted && !reported {
+					// Publish the inherited profiles while retaining their absence
+					// in the routing map. Pick checks the current host profiles.
+					aliasProfiles = slices.Clone(reads[i].state.Profiles)
+				}
+				names[key] = &Alias{Host: h.Name, Name: name, Resident: resident, Servable: reads[i].state.Servable, Hosted: h.Hosted, Profiles: aliasProfiles, ContextLength: context.maximum, EffectiveContextLength: context.effective,
+					Capabilities: cloneCapabilities(reads[i].capabilities[name]), OutputLength: output}
 			}
 			if pick[fam] == nil {
 				pick[fam] = map[string]string{}
@@ -491,45 +738,135 @@ func (r *Router) survey(ctx context.Context, full bool) error {
 		families[i].Title = r.familyTitle(families[i].Family)
 	}
 
-	holders, why := r.readHolders(false)
-	if err := ctx.Err(); err != nil {
+	holders, why := r.surveyHolders(readCtx, flight.priorHolders, flight.priorHoldersWhy)
+	if err := flight.contextErr(ctx); err != nil {
 		return err
 	}
+	var offeredFamilies []Family
+	var offersCurrent func() bool
+	if flight.modelOffers != nil {
+		// Offers supplement the completed inventory. Use the existing Router
+		// reply margin to leave time for ordinary inventory publication.
+		deadline, _ := ctx.Deadline() // joinSurvey always sets the flight deadline.
+		offersCtx, cancel := context.WithDeadline(ctx, deadline.Add(-observeReplyMargin))
+		if offersCtx.Err() == nil {
+			associations, current, err := (*flight.modelOffers)(offersCtx, hosts, held)
+			if err == nil && offersCtx.Err() == nil && current != nil && len(associations) != 0 {
+				offeredFamilies = composeOfferedFamilies(families, aliasFamily, associations, r.familyTitle)
+				offersCurrent = current
+			}
+		}
+		cancel()
+	}
 	states := make([]HostState, 0, len(reads))
-	for i := range reads {
+	offerable := make(map[surveySourceKey]bool, len(hosts))
+	for i, h := range hosts {
+		offerable[surveyKey(h)] = reads[i].state.Servable
 		states = append(states, reads[i].state)
 		states = append(states, reads[i].domain...)
 	}
 
 	r.mu.Lock()
-	committed := gen > r.snapGen
+	select {
+	case <-flight.scopeDone:
+		r.mu.Unlock()
+		return flight.scope.Err()
+	default:
+	}
+	if err := ctx.Err(); err != nil {
+		r.mu.Unlock()
+		return err
+	}
+	committed := gen > r.snapGen && hostsGen == r.hostsGen && !(flight.demand && unobserved)
+	hostsChanged := false
+	sourceEvent := false
+	sourceComplete := false
 	if committed {
-		r.snap = snapshot{at: time.Now(), hosts: states, families: families, pick: pick, profiles: profiles,
-			aliasFamily: aliasFamily, holders: holders, holdersWhy: why, unstaged: unstaged}
+		r.snap = snapshot{at: oldest, heldGen: heldGen, hosts: states, families: families, pick: pick, profiles: profiles,
+			aliasFamily: aliasFamily, holders: holders, holdersWhy: why, unstaged: unstaged, offerable: offerable}
+		if flight.modelOffers == r.modelOffers && offersCurrent != nil && offersCurrent() {
+			r.snap.offeredFamilies, r.snap.offersCurrent = offeredFamilies, offersCurrent
+		}
 		r.snapGen = gen
+		hostsChanged = r.hostsCommitted(r.snap)
+		for i, h := range hosts {
+			if late[i] {
+				if started[i] {
+					r.cadence.noteLate(h, reads[i], gen, hostsGen, now)
+				}
+			} else if flight.selected[i] {
+				r.cadence.record(h, cadenceReads[i], gen, hostsGen, readAt[i])
+			}
+		}
+		if onSourceRead != nil {
+			outsideRead := flight.demand || flight.explicit > 0
+			observed, recovered := r.recordSurveySources(hosts, sourceReads, outsideRead)
+			sourceComplete = observed && !flight.readIncomplete && len(r.failedSurveySources) == 0
+			sourceEvent = flight.explicit > 0 && observed || flight.demand && recovered && sourceComplete
+		}
+	}
+	if onSourceRead != nil {
+		// Source events and the callers that joined are settled together.
+		// A later explicit caller must start a fresh read of its own.
+		r.forgetSurveyFlight(flight)
 	}
 	r.mu.Unlock()
 	if committed {
 		r.renew()
 	}
+	if hostsChanged {
+		r.hostsAdvanced()
+	}
+	if sourceEvent {
+		onSourceRead(sourceComplete)
+	}
 	return nil
 }
 
-// freshSurveyBound limits one shared survey, the clock's included. Each
+// freshSurveyBound limits one shared survey. Each
 // caller waits only as long as its own context allows; the survey itself
 // finishes within this bound and its result serves every caller that joined
 // it.
 const freshSurveyBound = 30 * time.Second
 
 type surveyFlight struct {
-	done    chan struct{}
-	err     error
-	waiters int // callers still waiting; guarded by Router.mu
-	cancel  context.CancelFunc
-	// full says the flight reads every host; hostsGen is the SetHosts count
-	// it started under.
-	full     bool
-	hostsGen uint64
+	done        chan struct{}
+	err         error
+	waiters     int // callers still waiting; guarded by Router.mu
+	cancel      context.CancelFunc
+	modelOffers *modelOffersSource
+	// The roster and its generations are fixed at flight admission.
+	full                  bool
+	gen                   uint64
+	hostsGen              uint64
+	hosts                 []*Host
+	scope                 *surveyLifetime
+	scopeDone             <-chan struct{}
+	selected              []bool
+	previous              []cachedRead
+	started, readDeadline time.Time
+	demand                bool
+	remote                bool
+	readIncomplete        bool // set by the survey before closing done
+	priorHolders          []Holder
+	priorHoldersWhy       string
+	explicit              int // current external callers, guarded by Router.mu
+}
+
+func (f *surveyFlight) contextErr(ctx context.Context) error {
+	if f.scope != nil {
+		if err := f.scope.Err(); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// forgetSurveyFlight only clears the exact in-flight occurrence, under mu.
+func (r *Router) forgetSurveyFlight(f *surveyFlight) {
+	if r.flights[f.scope] == f {
+		delete(r.flights, f.scope)
+	}
 }
 
 // freshSurvey refreshes the snapshot from every host for a caller that asked
@@ -539,9 +876,9 @@ func (r *Router) freshSurvey(ctx context.Context) error {
 	return err
 }
 
-// joinSurvey runs one survey for every caller that arrives while it runs. A
-// caller joins the flight in progress when it started under the current hosts
-// and reads at least what the caller needs; otherwise it starts its own,
+// joinSurvey shares a survey with callers under the same owner lifetime. A
+// caller joins when it started under the current hosts and reads at least
+// what the caller needs; otherwise it starts its own survey,
 // whose later start number orders its snapshot after the older flight's.
 // Joining is fresh in this sense: the listings come from a survey that
 // finished after the request arrived, possibly started before it. A caller
@@ -549,108 +886,214 @@ func (r *Router) freshSurvey(ctx context.Context) error {
 // previous snapshot stays readable. When the last waiting caller leaves, the
 // survey is cancelled and the cancellation reaches each listing request.
 func (r *Router) joinSurvey(ctx context.Context, full bool) (*surveyFlight, error) {
+	return r.joinSurveyRead(ctx, full, "")
+}
+
+func (r *Router) joinSurveyRead(ctx context.Context, full bool, model string) (*surveyFlight, error) {
+	if demand := r.heldDemand.Load(); demand != nil {
+		(*demand)()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	f := r.flight
-	if f == nil || f.hostsGen != r.hostsGen || (full && !f.full) {
-		deadline := time.Now().Add(freshSurveyBound)
-		if r.surveyClient != nil {
-			if callerDeadline, ok := ctx.Deadline(); ok && callerDeadline.Before(deadline) {
+	demand := ctx.Value(demandSurveyKey{}) == r
+	// Composition marks its own refresh with this Router and may attach
+	// the originating survey lifetime. No other caller values follow it.
+	owner := ctx.Value(r)
+	scope, _ := owner.(*surveyLifetime)
+	remote := ctx.Value(remoteSurveyKey{}) == r
+	explicit := !demand && owner != r && (scope == nil || remote)
+	now := time.Now()
+	deadline := now.Add(freshSurveyBound)
+	if r.surveyClient != nil || demand {
+		if callerDeadline, ok := ctx.Deadline(); ok {
+			if demand {
+				callerDeadline = callerDeadline.Add(-observeReplyMargin)
+			}
+			if callerDeadline.Before(deadline) {
 				deadline = callerDeadline
 			}
 		}
-		surveyCtx, cancel := context.WithDeadline(context.Background(), deadline)
-		f = &surveyFlight{done: make(chan struct{}), cancel: cancel, full: full, hostsGen: r.hostsGen}
-		r.flight = f
+	}
+	var scopeDone <-chan struct{}
+	if scope != nil {
+		if err := scope.Err(); err != nil {
+			return nil, err
+		}
+		if scopeDeadline, ok := scope.Deadline(); ok && scopeDeadline.Before(deadline) {
+			deadline = scopeDeadline
+		}
+		scopeDone = scope.Done()
+	}
+	readDeadline := deadline.Add(-min(deadline.Sub(now)/2, observeReplyMargin))
+	if demand && !now.Before(deadline) {
+		return nil, nil
+	}
+	r.mu.Lock()
+	hosts := r.Hosts()
+	readingEvery := r.ReadingEvery
+	if readingEvery <= 0 {
+		readingEvery = DefaultReadingEvery
+	}
+	missing := model != "" && !r.snap.listsRequestedModel(model)
+	selected, previous := make([]bool, len(hosts)), make([]cachedRead, len(hosts))
+	for i, host := range hosts {
+		last, keep := r.cadence.kept(host, now, readingEvery)
+		previous[i] = last
+		selected[i] = full || !keep || missing && (!host.Hosted || host.remote != nil && !r.cadence.backingOff(host, now))
+		if remote && selected[i] && host.remote != nil {
+			if r.otherOwnerReads(host, scope) {
+				r.mu.Unlock()
+				return nil, errPeerSurveyInProgress
+			}
+		}
+	}
+	if demand && r.snap.heldGen == r.heldGen.Load() && !slices.Contains(selected, true) {
+		r.mu.Unlock()
+		return nil, nil
+	}
+	f := r.flights[scope]
+	covered := f != nil && f.hostsGen == r.hostsGen && (!full || f.full || f.demand)
+	if covered {
+		for i, read := range selected {
+			if read && !f.selected[i] {
+				covered = false
+				break
+			}
+		}
+	}
+	if !covered {
+		parent := context.Background()
+		if scope != nil {
+			parent = context.WithValue(parent, r, scope)
+		}
+		surveyCtx, cancel := context.WithDeadline(parent, deadline)
+		r.surveyGen++
+		f = &surveyFlight{done: make(chan struct{}), cancel: cancel, full: full, gen: r.surveyGen,
+			hostsGen: r.hostsGen, hosts: hosts, modelOffers: r.modelOffers, scope: scope, scopeDone: scopeDone,
+			selected: selected, previous: previous, started: now, readDeadline: readDeadline, demand: demand, remote: remote,
+			priorHolders: r.snap.holders, priorHoldersWhy: r.snap.holdersWhy}
+		if r.flights == nil {
+			r.flights = make(map[*surveyLifetime]*surveyFlight)
+		}
+		r.flights[scope] = f
+		onSourceRead := r.OnSourceRead
 		go func() {
-			err := r.survey(surveyCtx, full)
+			if scope != nil {
+				stopScope := context.AfterFunc(scope, cancel)
+				defer stopScope()
+			}
+			err := r.survey(surveyCtx, f, onSourceRead)
 			cancel()
 			r.mu.Lock()
-			if r.flight == f {
-				r.flight = nil
-			}
+			r.forgetSurveyFlight(f)
 			f.err = err
 			r.mu.Unlock()
 			close(f.done)
 		}()
 	}
 	f.waiters++
+	if explicit {
+		f.explicit++
+	}
 	r.mu.Unlock()
+	waitCtx := ctx
+	if demand {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
+	var err error
 	select {
 	case <-f.done:
-		return f, f.err
-	case <-ctx.Done():
-		r.mu.Lock()
-		f.waiters--
-		if f.waiters == 0 {
-			f.cancel()
-			if r.flight == f {
-				r.flight = nil
-			}
+		if full && f.readIncomplete {
+			return f, context.DeadlineExceeded
 		}
-		r.mu.Unlock()
-		return f, ctx.Err()
+		return f, f.err
+	case <-waitCtx.Done():
+		err = waitCtx.Err()
+	case <-f.scopeDone:
+		err = f.scope.Err()
 	}
+	r.mu.Lock()
+	f.waiters--
+	if explicit {
+		f.explicit--
+	}
+	if f.waiters == 0 {
+		f.cancel()
+		r.forgetSurveyFlight(f)
+	}
+	r.mu.Unlock()
+	return f, err
 }
 
-func (r *Router) latest(fresh bool) snapshot {
-	if fresh {
-		_ = r.freshSurvey(context.Background())
+// latest is the only one-shot read path that may admit a stale or missed-model
+// survey. A non-fresh caller can use the committed snapshot after a late read.
+func (r *Router) latest(ctx context.Context, fresh bool, model string) (snapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
 	}
+	if ctx.Value(committedReadKey{}) == r {
+		return r.committedSnapshot(), nil
+	}
+	if fresh {
+		err := r.freshSurvey(ctx)
+		return r.committedSnapshot(), errors.Join(err, ctx.Err())
+	}
+	_, _ = r.joinSurveyRead(context.WithValue(ctx, demandSurveyKey{}, r), false, model)
+	if err := ctx.Err(); err != nil {
+		return snapshot{}, err
+	}
+	return r.committedSnapshot(), nil
+}
+
+func (r *Router) committedSnapshot() snapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.snap
 }
 
-// Poll re-surveys until stop is closed. A host publishes no notification when a
-// model is loaded, so the only honest options are to ask on every request or to
-// ask on a clock; asking on a clock is what keeps an answer inside the budget,
-// and every answer carries the age of what it was read from. Each tick joins
-// the shared survey and reads only the hosts the per-kind cadence says are due
-// (ROUTE-D12). Poll returns once stop is closed and the survey it joined has
-// ended, so no read outlives its caller's shutdown by more than
-// freshSurveyBound.
-func (r *Router) Poll(every time.Duration, stop <-chan struct{}) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() {
-		select {
-		case <-stop:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		f, _ := r.joinSurvey(ctx, false)
-		if ctx.Err() != nil {
-			if f != nil {
-				<-f.done
-			}
-			return
-		}
-		select {
-		case <-stop:
-			return
-		case <-t.C:
-		}
-	}
+func (r *Router) Models(fresh bool) ([]Family, time.Time) {
+	families, at, _ := r.ModelsContext(context.Background(), fresh)
+	return families, at
 }
 
-func (r *Router) Models(fresh bool) ([]Family, time.Time) {
-	s := r.latest(fresh)
-	return s.families, s.at
+func (r *Router) ModelsContext(ctx context.Context, fresh bool) ([]Family, time.Time, error) {
+	s, err := r.latest(ctx, fresh, "")
+	return s.modelFamilies(), s.at, err
+}
+
+func (s snapshot) modelFamilies() []Family {
+	if s.offersCurrent != nil && s.offersCurrent() {
+		return s.offeredFamilies
+	}
+	return s.families
 }
 
 // Residency is every host this router reads, who holds the machine's
-// accelerator memory as the resource table reports it, why that is empty when
-// it is, the families loaded more than once, and when this was read.
+// accelerator memory, and the time of its oldest contributing host reading.
 func (r *Router) Residency(fresh bool) ([]HostState, []Holder, string, []string, time.Time) {
-	s := r.latest(fresh)
+	hosts, holders, why, copies, at, _ := r.ResidencyContext(context.Background(), fresh)
+	return hosts, holders, why, copies, at
+}
+
+func (r *Router) ResidencyContext(ctx context.Context, fresh bool) ([]HostState, []Holder, string, []string, time.Time, error) {
+	s, err := r.latest(ctx, fresh, "")
+	return s.hosts, s.holders, s.holdersWhy, doubled(s), s.at, err
+}
+
+// CommittedResidency gives listeners the last immutable publication. It
+// never schedules upstream work, including when a listener is a survey input.
+func (r *Router) CommittedResidency() ([]HostState, []Holder, string, []string, time.Time) {
+	s := r.committedSnapshot()
 	return s.hosts, s.holders, s.holdersWhy, doubled(s), s.at
+}
+
+// CommittedModels gives listeners the latest publication without upstream work.
+func (r *Router) CommittedModels() ([]Family, time.Time) {
+	s := r.committedSnapshot()
+	return s.modelFamilies(), s.at
 }
 
 // doubled names a family held by more than one host while it is happening. The
@@ -694,24 +1137,29 @@ func cut(k string) (string, string, bool) {
 // should be asked and leaves the asking to the caller, so the router cannot
 // become the thing that holds weights.
 func (r *Router) Route(req Request) (*Decision, time.Time) {
-	s := r.latest(req.Fresh)
-	return r.routeSnapshot(context.Background(), req, s)
+	return r.RouteFor(context.Background(), req)
 }
 
-// RouteContext uses a cancelable fresh survey when requested. It never
-// converts a caller cancellation into a host availability verdict.
+// RouteContext preserves caller cancellation separately from a host verdict.
 func (r *Router) RouteContext(ctx context.Context, req Request) (*Decision, time.Time, error) {
-	if req.Fresh {
-		if err := r.freshSurvey(ctx); err != nil {
-			return nil, time.Time{}, err
-		}
+	d, s, err := r.routeReading(ctx, req)
+	return d, s.at, err
+}
+
+// RouteWithHostStates returns diagnostic host states from the exact immutable
+// publication the decision used. Cache age alone cannot identify that publication.
+func (r *Router) RouteWithHostStates(ctx context.Context, req Request) (*Decision, []HostState, error) {
+	d, s, err := r.routeReading(ctx, req)
+	return d, s.hosts, err
+}
+
+func (r *Router) routeReading(ctx context.Context, req Request) (*Decision, snapshot, error) {
+	s, err := r.latest(ctx, req.Fresh, req.Model)
+	if err != nil {
+		return nil, snapshot{}, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, time.Time{}, err
-	}
-	s := r.latest(false)
-	d, at := r.routeSnapshot(ctx, req, s)
-	return d, at, nil
+	d, _ := r.routeSnapshot(ctx, req, s)
+	return d, s, ctx.Err()
 }
 
 func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*Decision, time.Time) {
@@ -744,7 +1192,7 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 		return d, s.at
 	}
 
-	for _, c := range r.rankHosted(ctx, d, r.candidates(s, fam, profile, exact)) {
+	for _, c := range r.rankHosted(ctx, d, r.candidates(ctx, s, fam, profile, exact)) {
 		if !d.permits(c.host.Name) {
 			d.Withheld = append(d.Withheld, c.host.Name)
 			continue
@@ -768,7 +1216,7 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 	refuse := func(verdict, why string) (*Decision, time.Time) {
 		d.Verdict, d.Why = verdict, why
 		if exact != nil {
-			d.Why += exact.unsubstituted(r.candidates(s, fam, profile, nil))
+			d.Why += exact.unsubstituted(r.candidates(ctx, s, fam, profile, nil))
 		}
 		return d, s.at
 	}
@@ -778,7 +1226,7 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 	}
 	for _, h := range r.Hosts() {
 		if h.Servable() && has(installedOn, h.Name) {
-			if reason := h.UnavailableReason(); reason != "" {
+			if reason := h.UnavailableReasonContext(ctx); reason != "" {
 				return refuse(NoHost, fmt.Sprintf("%v has it, and %s cannot serve now (%s)", installedOn, h.Name, reason))
 			}
 			return refuse(NoHost, fmt.Sprintf("%v has it, and no host serves it for the %s profile", installedOn, profile))
@@ -821,24 +1269,52 @@ func (s snapshot) lists(name string) bool {
 	return false
 }
 
+// listsRequestedModel checks the committed host readings, excluding models
+// held only by storage. It applies the same family and exact-name comparison
+// as Route and treats an unlisted non-family variant as a demand. A family
+// request spelled as a listed alias, "pulled-chat-2b" for "pulled-chat:2b",
+// is listed.
+func (s snapshot) listsRequestedModel(model string) bool {
+	family := s.familyOf(model)
+	exact := exactAlias(model, s.lists(model))
+	spelled := spelling(model)
+	for _, entry := range s.families {
+		if entry.Family != family {
+			continue
+		}
+		for _, alias := range entry.Names {
+			if alias.Host != "" && (strings.EqualFold(alias.Name, model) ||
+				exact == nil && spelling(alias.Name) == spelled ||
+				(exact != nil || bareFamily(model)) && exact.serves(alias.Name)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // bareFamily reports whether a name says its family and nothing more: after
 // its publisher, it reads as the family once separators are made one. A
 // llama.cpp file-derived name such as "Qwen3.6-35B-A3B-MTP-GGUF" carries a
 // build and packaging beyond "qwen3.6-35b-a3b"; "qwen/qwen3.6-35b-a3b" and
 // "qwen3:8b" carry none.
 func bareFamily(name string) bool {
+	return spelling(name) == identity.Family(name)
+}
+
+// spelling is a name after its publisher, lower case, with separators made one.
+func spelling(name string) string {
 	n := strings.ToLower(strings.TrimSpace(name))
 	if i := strings.LastIndexByte(n, '/'); i >= 0 {
 		n = n[i+1:]
 	}
-	n = strings.Map(func(r rune) rune {
+	return strings.Map(func(r rune) rune {
 		switch r {
 		case ':', '_', ' ', '+':
 			return '-'
 		}
 		return r
 	}, n)
-	return n == identity.Family(name)
 }
 
 // serves reports whether an alias is the file the request named.
@@ -900,10 +1376,10 @@ type candidate struct {
 //
 // An exact request (exactName) keeps only the aliases that are the file it
 // named: a resident sibling of another quant or file never answers it.
-func (r *Router) candidates(s snapshot, fam, profile string, exact *exactName) []candidate {
+func (r *Router) candidates(ctx context.Context, s snapshot, fam, profile string, exact *exactName) []candidate {
 	var out []candidate
 	// A host that cannot serve now takes no route (Host.Unavailable).
-	hosts := slices.DeleteFunc(r.Hosts(), func(h *Host) bool { return h.UnavailableReason() != "" })
+	hosts := slices.DeleteFunc(r.Hosts(), func(h *Host) bool { return h.UnavailableReasonContext(ctx) != "" })
 	serving := func(h *Host, names []string) []string {
 		var kept []string
 		for _, name := range names {
@@ -1009,11 +1485,13 @@ func quote(s string) string { return fmt.Sprintf("%q", s) }
 
 func (r *Router) record(a Ask) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.asked = append([]Ask{a}, r.asked...)
 	if len(r.asked) > 50 {
 		r.asked = r.asked[:50]
 	}
+	r.mu.Unlock()
+	// Hosts answers the audit: a new decision changes it.
+	r.hostsAdvanced()
 }
 
 // Asked is the audit no host can produce: which program asked for which model,

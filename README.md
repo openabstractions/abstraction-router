@@ -4,15 +4,17 @@
 who authorise servers. Inference performs the call itself.*
 
 The router picks which model server on this machine or an authorised host
-answers a model name. See which models this computer can serve, where they are already loaded and
-which allowed server best fits one request. The router reports the choice
-and its cost or loading consequence. The inference service performs the
+answers a model name. It reports which models this computer can serve, where
+they are already loaded, which allowed server best fits one request, and that
+choice's cost or loading consequence. The inference service performs the
 model call and keeps provider addresses and credentials away from the
 application.
 
 **What's new here:** One answer to which server should answer a model name,
 read from what the model servers OA knows already have loaded, so a model one
 application loaded can serve the next.
+
+## What it answers
 
     what models exist here, under every name they are known by
     which server currently holds which, and what that costs
@@ -45,19 +47,12 @@ The installed runtime serves this contract as `router-v1`, the framed
 Thrift protocol in the next section, and `facade.ResolveRouter` reaches it
 there.
 
-Measured on the machine it was written for: consolidating three models
-into one server saved 0.30 GB of 42.87 and turned one failed load from a
-33% loss into a 100% one, while *not loading the same model twice* saved
-22.52 GB with every server left where it was. The saving is routing. This
-is a router.
-
 ## The router-v1 protocol
 
 The Go and C++ clients expose `Models`, `Hosts`, `Pick`, `Offer` and `ObserveOffer` through
 generated [Thrift bindings](router.thrift) and the shared IPC runtime;
 this is the protocol the installed runtime serves for
-`abstraction.router/router@1`. They contain no model-server discovery
-implementation, local store or fallback provider. Conformance is proven
+`abstraction.router/router@1`. Conformance is proven
 for the Go and JavaScript clients only; the C++, Python and Rust clients
 are unproven ([CONTRACT.md](CONTRACT.md) "Not built").
 
@@ -69,23 +64,11 @@ executable:
 openabstractions serve router-v1
 ```
 
-`ABSTRACTION_ROUTER_ENDPOINT` overrides its listen address for clients and
-host; the host also accepts `--endpoint`. The default is the shared
-`router-v1` listen address convention, distinct from the retired `router`
-one. This foreground command does not register an OS service. The
-provider remains in the user's session. The standalone host answers
-callers under its own account only and refuses every other caller as
-`forbidden`; the installed runtime decides each caller through the rights
-service.
-
-`go/wire.go`'s `Alias`, `Family`, `HostState`, `Ask` and `Decision` keep
-their own types and `json` tags for the legacy JSON-over-socket protocol;
-each has one named `toWire<Type>` function in `go/service/service.go` that
-is the one place carrying its fields onto its generated
-`go/abstraction/router` counterpart, and `go/service/convert_test.go`
-checks every pair's field sets by reflection, through one shared filler,
-so a field added to either side without its conversion updated fails a
-named test instead of dropping from a response unnoticed.
+`ABSTRACTION_ROUTER_ENDPOINT` or `--endpoint` overrides the host's listen
+address. This foreground command registers no OS service and stays in the
+user's session. The standalone host answers callers under its own account
+only and refuses every other caller as `forbidden`; the installed runtime
+decides each caller through the rights service.
 
 Applications reach `router-v1` the same way as any other capability,
 through the facade:
@@ -129,21 +112,16 @@ For C++17, install the development CMake packages and use
 `find_package(abstraction_router CONFIG REQUIRED)` with
 `abstraction::router_client`. See [the C++ example](cpp/README.md).
 
-An outcome such as `not_allowed` is a routing decision, not a transport
-failure. `PickRequest.allowed` absent allows every servable server;
-present with `servers: []`, it allows none and the request always
-refuses. Responses preserve that distinction. A decision names the server
-that serves it and carries no address of its own: `abstraction-inference`
-performs the call for every outcome. Caller attribution is observed by
-the server through identity; requests contain no caller claims.
+An outcome such as `not_allowed` is a routing decision; transport failures
+arrive as errors. A decision names the server that serves it and carries no
+address of its own: `abstraction-inference` performs the call for every
+outcome. The server observes caller attribution through identity; requests
+contain no caller claims.
 
-This subset includes model aliases, server residency, failed-server
-diagnostics, cache timing and the routing audit. **Who holds the
-machine's accelerator memory is `abstraction.resource/table@1`, which
-this router reads and this interface does not carry.** This is not a
-claim of all-platform validation or a published release. The service
-reuses the existing provider and therefore still never loads or unloads
-a model.
+The interface carries model aliases, server residency, failed-server
+diagnostics, cache timing and the routing audit. Who holds the machine's
+accelerator memory is `abstraction.resource/table@1`, which this router reads
+and this interface does not carry.
 
 ## Hosted servers
 
@@ -184,49 +162,38 @@ otherwise counts nothing. The remote applies its own credential to the
 requests it performs on this runtime's behalf; this router never carries
 or applies it.
 
-The legacy JSON-over-socket protocol's own account of `routerd`, the
-retired `router` CLI, and the read-only TCP window is in
-[HISTORY.md](HISTORY.md), not here: the installed runtime never served
-it.
-
 ## Authorising a server
 
 A routing decision may name a server the caller did not expect.
 `PickRequest.allowed` is the set the caller will accept.
 
 **The key absent allows every servable server. `servers: []` allows none
-and always refuses.** A language that folds an empty list into a missing
-one turns a hard requirement into a preference nothing observes, which is
-worse than a refusal because nothing is on the record. A `not_allowed`
-outcome names no server, and a caller that only ever sends where an
-outcome points therefore sends nowhere; the routing audit carries the
-refusal beside the decisions that were served.
+and always refuses.** Responses preserve that distinction, and a client must
+not fold an empty list into a missing one. A `not_allowed` outcome names no
+server; the routing audit carries the refusal beside the decisions that were
+served.
 
 Order is the caller's preference and the router keeps it, except that a
 server already holding the model beats one that would load it however
 the request is ordered. An outcome always names the server it chose, so
 a caller served by its second choice can tell.
 
-    go test -run TestOneRequestRoutedThroughThreeOutcomes ./router/go -v
+From `go/`, with `ROUTER_LIVE=1` and `ROUTER_LIVE_MODEL` set to a model one
+of your servers holds,
 
-with `ROUTER_LIVE=1` and `ROUTER_LIVE_MODEL` set to a model one of your
-servers holds takes one request through all three: refused, fallback,
-resident. It skips and names the servers that were missing if none is
-running.
+    go test -run TestOneRequestRoutedThroughThreeOutcomes . -v
+
+takes one request through all three: refused, fallback, resident.
 
 ## Who may ask
 
 The interface is a named pipe on Windows and an `AF_UNIX` socket
 elsewhere, and every caller is bound to a process the kernel vouches for
-([`abstraction-identity`](https://github.com/openabstractions/abstraction-identity/blob/main/CONTRACT.md)). The frame is read before
-the caller is known — Windows will not identify the client of a pipe
-nothing has been read from — and it stays bytes until the binding
-succeeds. A caller that cannot be bound is refused before its frame is
-parsed as anything.
+([`abstraction-identity`](https://github.com/openabstractions/abstraction-identity/blob/main/CONTRACT.md)). A caller that cannot be bound is refused before its frame is parsed.
 
 ## Names
 
-Resolution is [`abstraction-model`](https://github.com/openabstractions/abstraction-model)'s, not ours. Four servers
+Name resolution belongs to [`abstraction-model`](https://github.com/openabstractions/abstraction-model). Four servers
 name one model four ways with no overlap — Lemonade's `id` and its
 `checkpoint`, LM Studio's `id`, Ollama's `name:tag`, ComfyUI's bare
 filenames — and every one of them is reported under the family it
@@ -244,22 +211,15 @@ A model no descriptor names keeps the server's alias as its family,
 parsed by `abstraction-model`'s identity rules, and `family_source` is
 `alias`. That is the answer on a machine with no inventory source, for a
 hosted server's listing, and for a name two stores describe as two
-different models — a contested name names nothing, and the router does
-not pick a winner. The router derives a family from a server's name only
-in this fallback; it derives none of its own anywhere else.
+different models; the router picks no winner for a contested name.
 
 A server model is matched to a descriptor, and to its `held_in` stores,
 by one matching function: an adapter that knows its server abbreviates
 names completes them to the store's own spelling first (Ollama:
 `library/` prefixed when the alias carries no slash), and the completed
-name then matches the store's own name for the content exactly. No tail
-of a name after a slash is matched. The descriptor match and `held_in`
-index a store's name under the same keys; a server alias reaches both
-through the one function. A key two differently-named held objects would
-both reach is refused: it names no family and no store, the same refusal
-a name two stores describe as two models already gets. `Pick` is
-unchanged: a request naming a model reaches the family that model was
-catalogued under.
+name then matches the store's own name for the content exactly
+([CONTRACT.md](CONTRACT.md) ROUTE-N2). A key two differently-named held
+objects would both reach names no family and no store.
 
 Evidence from the four adapters this machine reads:
 
@@ -270,11 +230,6 @@ Evidence from the four adapters this machine reads:
 | Ollama | `tiny:1b` (`name:tag`, registry-implicit) | `library/tiny:1b` (the manifest path under `registry.ollama.ai`) | the adapter completes `tiny:1b` to `library/tiny:1b` before matching exactly |
 | Lemonade | `unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf` (`checkpoint`) | the same string (Hugging Face's own `owner/repo:file`) | exact, a Hugging Face `owner/repo` name |
 | Lemonade | `Qwen3.6-35B-A3B-GGUF` (`id`) | no store name shares this key | none — `id` carries no path a store spells, and stays an alias of its own |
-
-The adapter completion an exact match now needs, and why the earlier
-tail-after-a-slash match reached the wrong object for two publishers of
-one filename, is in [CONTRACT.md](CONTRACT.md) ROUTE-N2 and its
-Divergences entry.
 
 ## Where the weights are
 
@@ -299,9 +254,8 @@ produce.
 
 ## What may break
 
-- **ComfyUI is listed and never routed to.** It runs a graph, not a
-  model. Asking for one of its weights returns `unservable`. It is
-  enumerated because a quarter of this machine's bytes are in its tree.
+- **ComfyUI is listed and never routed to.** It runs a graph. Asking for one
+  of its weights returns `unservable`.
 - **A cached answer is milliseconds; a fresh one is not.** `fresh: true`
   reads all four servers, and ComfyUI's per-folder enumeration dominates
   it. Every answer carries `cache_age_ms`.
@@ -316,18 +270,12 @@ servers, is in [CONTRACT.md](CONTRACT.md).
 
 ## Refusals
 
-Your application can tell why a request was refused without depending on
-the wording of its error message. A newer server's unfamiliar refusal
-still counts as a failure.
-
-Service refusals carry an optional stable `code` alongside the existing
-diagnostic `error` text. Either nonempty field means refusal. Old
-text-only replies remain valid; unknown codes remain refusals and must
-not be treated as success. Servers continue sending diagnostic text for
-older clients. Go clients return `*RemoteError`, retaining the code and
-message; `Response.Err()` applies the same rule to a decoded reply. The
-[code constants](go/errors.go) define the vocabulary. Diagnostic wording
-is not an API.
+Service refusals carry an optional stable `code` beside the diagnostic
+`error` text. Either nonempty field means refusal, and an unknown code is a
+refusal. Go clients return `*RemoteError`, retaining the code and message;
+`Response.Err()` applies the same rule to a decoded reply. The
+[code constants](go/errors.go) define the vocabulary; diagnostic wording
+carries no API promise.
 
 [Caller](https://openabstractions.github.io/reference.html#concept-router.caller-description) `user_description` and `path_description` contain server-observed
 diagnostic text, including proof decorations. They are not stable
@@ -336,19 +284,9 @@ audit entries likewise contain diagnostic caller descriptions.
 
 ## Status
 
-The legacy JSON-over-socket protocol — `routerd` and the `router`
-CLI — is retired: the installed runtime does not run it, and its binaries
-remain buildable only for manual, offline inspection
-([HISTORY.md](HISTORY.md) carries its full account).
-
-Its buildable standalone receiver establishes the same account-local rights
-gate as the modern standalone service. Models and Residency require inventory
-read, as does Offer; Route requires routing permission. Every request rechecks its
-retained native caller before the decision and before provider work. Policy
-failure refuses the request. The line framing and public Start signature remain
-compatible while the planned protocol removal is pending.
-
-`Offer`'s conservative context window is [CONTRACT.md](CONTRACT.md) ROUTE-D8.
+The legacy JSON-over-socket protocol (`routerd` and the `router` CLI) is
+retired; the installed runtime does not run it, and [HISTORY.md](HISTORY.md)
+carries its account.
 
 <!-- BEGIN GENERATED PERMISSION DEFINITIONS -->
 
@@ -360,7 +298,7 @@ This reference records compiled receiving support; RIGHTS.json names the compila
 
 | Action | Resource profile | Owning operations | First-use targets | Compiled receiver |
 |---|---|---|---|---|
-| `abstraction.router/inventory.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/router@1#Models`, `abstraction.router/router@1#Hosts`, `abstraction.router/router@1#Offer`, `abstraction.router/router@1#ObserveOffer`, `abstraction.model/catalog@1#Fit` | Legacy `exact` | served in compiled context |
+| `abstraction.router/inventory.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/router@1#Models`, `abstraction.router/router@1#Hosts`, `abstraction.router/router@1#ObserveHosts`, `abstraction.router/router@1#Offer`, `abstraction.router/router@1#ObserveOffer`, `abstraction.model/catalog@1#Fit`, `abstraction.model/catalog@1#FitRecipes` | Legacy `exact` | served in compiled context |
 | `abstraction.router/route` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/router@1#Pick` | `none` | served in compiled context |
 
 <!-- END GENERATED PERMISSION DEFINITIONS -->

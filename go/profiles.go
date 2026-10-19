@@ -203,10 +203,6 @@ func ollamaModelMetadata(ctx context.Context, h *Host, names []string) map[strin
 	return out
 }
 
-func post(url string, body, into any) error {
-	return postContext(context.Background(), url, body, into)
-}
-
 func postContext(ctx context.Context, url string, body, into any) error {
 	raw, err := json.Marshal(body)
 	if err != nil {

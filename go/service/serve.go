@@ -5,13 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/openabstractions/abstraction-facade/go-core/bootstrap"
 	"github.com/openabstractions/abstraction-rights/go/authorization/gate"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstraction-router/go/client"
 	"io"
 	"os"
 	"os/signal"
-	"time"
 )
 
 const routerV1Usage = `Usage: openabstractions serve router-v1 [options]
@@ -22,10 +21,13 @@ the installed runtime decides each caller through the rights service.
 
   --endpoint EP   framed router endpoint (default: the installed runtime's
                   pipe for this service)
-  --survey DUR    how often existing hosts are read (default: 2s)
+  --survey DUR    retired; hosts are read on demand
 
 Exit codes: 0 a clean stop, 1 startup failure, 2 usage error.
 `
+
+// envEndpoint overrides the standalone host's listen endpoint.
+const envEndpoint = "ABSTRACTION_ROUTER_ENDPOINT"
 
 func isHelp(arg string) bool { return arg == "--help" || arg == "-h" || arg == "help" }
 
@@ -49,8 +51,8 @@ func Serve(args []string) error {
 	// flag.PrintDefaults' own single-dash listing.
 	var usageErr error
 	fs.Usage = func() { _, usageErr = fmt.Fprint(fs.Output(), routerV1Usage) }
-	endpoint := fs.String("endpoint", client.DefaultEndpoint(), "framed router endpoint")
-	every := fs.Duration("survey", 2*time.Second, "how often existing hosts are read")
+	endpoint := fs.String("endpoint", os.Getenv(envEndpoint), "framed router endpoint")
+	every := fs.Duration("survey", router.DefaultReadingEvery, "retired; hosts are read on demand")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return usageErr
@@ -67,6 +69,17 @@ func Serve(args []string) error {
 		fmt.Fprint(os.Stderr, routerV1Usage)
 		return fmt.Errorf("%w: router-v1: survey duration must be positive", ErrUsage)
 	}
+	if *endpoint == "" {
+		var explicit bool
+		fs.Visit(func(option *flag.Flag) { explicit = explicit || option.Name == "endpoint" })
+		if !explicit {
+			installed, err := bootstrap.InstalledEndpoint("router-v1")
+			if err != nil {
+				return fmt.Errorf("router-v1: resolve installed endpoint: %w", err)
+			}
+			*endpoint = installed
+		}
+	}
 	// Standalone has no registry/product source; the composed runtime supplies hosts.
 	r := router.New()
 	h, err := Listen(*endpoint, r)
@@ -77,10 +90,6 @@ func Serve(args []string) error {
 	if err := enableLocalGate(h); err != nil {
 		return err
 	}
-	r.Survey()
-	stop := make(chan struct{})
-	defer close(stop)
-	go r.Poll(*every, stop)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	h.OnError = func(err error) { fmt.Fprintln(os.Stderr, "router-v1:", err) }

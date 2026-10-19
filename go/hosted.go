@@ -152,7 +152,7 @@ func NewHosted(name, base, wire, credential string) *Host {
 	return h
 }
 
-func listArrayIDs(ctx context.Context, address string, headers map[string]string) ([]string, error) {
+func listArrayIDs(ctx context.Context, address string, headers map[string]string) (_ []string, readErr error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
@@ -161,6 +161,7 @@ func listArrayIDs(ctx context.Context, address string, headers map[string]string
 		req.Header.Set(k, v)
 	}
 	resp, err := hostedRequestClient(headers).Do(req)
+	defer func() { noteSurveySourceRead(ctx, readErr == nil) }()
 	if err != nil {
 		return nil, failedListing(causeOf(err), fmt.Errorf("listing %s: unreachable", address))
 	}
@@ -187,7 +188,7 @@ func listIDs(ctx context.Context, address string, headers map[string]string) ([]
 	return listIDsWithClient(ctx, address, headers, hostedRequestClient(headers))
 }
 
-func listIDsWithClient(ctx context.Context, address string, headers map[string]string, client *http.Client) ([]string, error) {
+func listIDsWithClient(ctx context.Context, address string, headers map[string]string, client *http.Client) (_ []string, readErr error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, err
@@ -197,6 +198,7 @@ func listIDsWithClient(ctx context.Context, address string, headers map[string]s
 	}
 	defer clear(req.Header)
 	resp, err := client.Do(req)
+	defer func() { noteSurveySourceRead(ctx, readErr == nil) }()
 	if err != nil {
 		// The URL error names the address only; headers never enter an error.
 		return nil, failedListing(causeOf(err), fmt.Errorf("listing %s: unreachable", address))
@@ -238,6 +240,28 @@ type listedModel struct {
 		OutputModalities []string `json:"output_modalities"`
 	} `json:"architecture"`
 	SupportedParameters []string `json:"supported_parameters"`
+	// The output token limit: max_output_tokens or max_completion_tokens at
+	// the top level, or OpenRouter's top_provider.max_completion_tokens.
+	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
+	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+	TopProvider         *struct {
+		MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+	} `json:"top_provider"`
+}
+
+// output is the output token limit the listing states for m, 0 when it
+// states none.
+func (m listedModel) output() int64 {
+	raws := []json.RawMessage{m.MaxOutputTokens, m.MaxCompletionTokens}
+	if m.TopProvider != nil {
+		raws = append(raws, m.TopProvider.MaxCompletionTokens)
+	}
+	for _, raw := range raws {
+		if n := positiveJSONInteger(raw); n > 0 {
+			return n
+		}
+	}
+	return 0
 }
 
 func (m listedModel) context() int64 {
@@ -287,8 +311,8 @@ func (l *listedMetadata) note(m listedModel) {
 	if l == nil {
 		return
 	}
-	if n := m.context(); n > 0 {
-		l.contexts[m.ID] = modelContext{maximum: n}
+	if n, output := m.context(), m.output(); n > 0 || output > 0 {
+		l.contexts[m.ID] = modelContext{maximum: n, output: output}
 	}
 	if p := m.profiles(); p != nil {
 		l.profiles[m.ID] = p
@@ -309,10 +333,12 @@ func hostedMetadata(h *Host, installed []string, listed *listedMetadata) (map[st
 	contexts, profiles := map[string]modelContext{}, map[string][]string{}
 	fallback := catalogueContext(h.Base, h.Wire)
 	for _, name := range installed {
-		if c, ok := listed.contexts[name]; ok {
+		c := listed.contexts[name]
+		if c.maximum <= 0 {
+			c.maximum = max(fallback, 0)
+		}
+		if c.maximum > 0 || c.output > 0 {
 			contexts[name] = c
-		} else if fallback > 0 {
-			contexts[name] = modelContext{maximum: fallback}
 		}
 		if reported, ok := listed.profiles[name]; ok {
 			kept := []string{}

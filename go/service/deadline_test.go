@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -56,11 +57,11 @@ func TestFreshPickHonoursCallDeadline(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	slow.Store(true)
-	c := client.New(endpoint)
+	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	callCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stop()
 	start := time.Now()
-	_, err = client.New(endpoint).PickContext(callCtx, client.PickRequest{Model: "anthropic/claude-sonnet-5", Fresh: true})
+	_, err = client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).PickContext(callCtx, client.PickRequest{Model: "anthropic/claude-sonnet-5", Fresh: true})
 	took := time.Since(start)
 	if took > 11*time.Second {
 		t.Fatalf("fresh pick took %v, past the 10 s call deadline", took)

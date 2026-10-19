@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -10,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
 namespace abstraction::router {
 
@@ -164,6 +168,47 @@ inline constexpr bool operator==(std::string_view name, ModalityOutcome value) {
 inline constexpr bool operator!=(std::string_view name, ModalityOutcome value) { return wire_name(value) != name; }
 
 inline const std::vector<std::string> kModalityOutcomeNames = {"page", "gap", "invalid", "forbidden", "unavailable", "not_permitted"};
+
+enum class HostsObservationOutcome : std::int32_t {
+    Changed = 1,
+    Unchanged = 2,
+    Gap = 3,
+    Forbidden = 4,
+    Unavailable = 5,
+    Invalid = 6,
+};
+
+// The member's name on the wire; empty for a value that names no member.
+inline constexpr std::string_view wire_name(HostsObservationOutcome value) {
+    switch (value) {
+        case HostsObservationOutcome::Changed: return "changed";
+        case HostsObservationOutcome::Unchanged: return "unchanged";
+        case HostsObservationOutcome::Gap: return "gap";
+        case HostsObservationOutcome::Forbidden: return "forbidden";
+        case HostsObservationOutcome::Unavailable: return "unavailable";
+        case HostsObservationOutcome::Invalid: return "invalid";
+    }
+    return {};
+}
+
+// The member a wire name spells; empty for a name this vocabulary refuses.
+inline std::optional<HostsObservationOutcome> parse_hosts_observation_outcome(std::string_view name) {
+    if (name == "changed") return HostsObservationOutcome::Changed;
+    if (name == "unchanged") return HostsObservationOutcome::Unchanged;
+    if (name == "gap") return HostsObservationOutcome::Gap;
+    if (name == "forbidden") return HostsObservationOutcome::Forbidden;
+    if (name == "unavailable") return HostsObservationOutcome::Unavailable;
+    if (name == "invalid") return HostsObservationOutcome::Invalid;
+    return std::nullopt;
+}
+
+// A member equals its wire name, so code holding the contract's word compares directly.
+inline constexpr bool operator==(HostsObservationOutcome value, std::string_view name) { return wire_name(value) == name; }
+inline constexpr bool operator!=(HostsObservationOutcome value, std::string_view name) { return wire_name(value) != name; }
+inline constexpr bool operator==(std::string_view name, HostsObservationOutcome value) { return wire_name(value) == name; }
+inline constexpr bool operator!=(std::string_view name, HostsObservationOutcome value) { return wire_name(value) != name; }
+
+inline const std::vector<std::string> kHostsObservationOutcomeNames = {"changed", "unchanged", "gap", "forbidden", "unavailable", "invalid"};
 
 inline const std::vector<std::string> kServiceErrorCodeNames = {"handler_error", "invalid_result", "unknown_version", "unknown_service", "unknown_method", "wrong_mode", "internal", "invalid_request", "caller_refused", "unknown_operation", "unavailable", "forbidden"};
 inline constexpr std::string_view kServiceErrorCodeHandlerError = "handler_error";
@@ -404,13 +449,27 @@ struct ReasoningSupport {
     std::optional<std::string> default_effort;
 };
 
+// One voice a speech alias speaks. id is what abstraction.inference/speech@1
+// SpeechRequest voice takes for this alias. name is its display name, empty
+// when the provider states none. languages are the BCP 47 tags it speaks, in
+// the provider's order; empty when unstated. Display data; it grants nothing.
+struct Voice {
+    std::string id;
+    std::string name;
+    std::vector<std::string> languages;
+};
+
 // What one alias on its host takes and gives: input and output modalities
 // (text, image, audio, video), tool calls, structured output, its reasoning
-// controls and the chat@3 extension names it supports. Sources in order: the
-// catalogue entry for the model, then the engine's own facts (a loaded vision
-// projector, the chat template's tool section), then the hosted provider's
-// model listing. A fact no source states is absent, never guessed. Display
-// data; it grants nothing.
+// controls, the chat@3 extension names it supports and, for a speech alias, the
+// voices it speaks. tools_strict is true when it holds a tool's arguments to
+// that tool's schema for a strict tool, tools_required when it honours a
+// required or named tool choice, and tools_parallel when it takes parallel tool
+// calls; abstraction.inference/chat@3 passes each of these to a model that
+// states it and refuses it otherwise. Sources in order: the catalogue entry for
+// the model, then the engine's own facts (a loaded vision projector, the chat
+// template's tool section), then the hosted provider's model listing. A fact no
+// source states is absent, never guessed. Display data; it grants nothing.
 struct ModelCapabilities {
     std::vector<std::string> input;
     std::vector<std::string> output;
@@ -418,6 +477,10 @@ struct ModelCapabilities {
     std::optional<bool> structured_output;
     std::optional<ReasoningSupport> reasoning;
     std::vector<std::string> extensions;
+    std::vector<Voice> voices;
+    std::optional<bool> tools_strict;
+    std::optional<bool> tools_required;
+    std::optional<bool> tools_parallel;
 };
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
@@ -435,6 +498,9 @@ struct ModelCapabilities {
 // limit the host currently reports: the loaded value when the model is
 // resident, otherwise its configured value when the host reports one; zero when
 // unknown. A nonpositive or contradictory effective value is omitted.
+// output_length is the output token limit the host's model listing or the
+// engine package's profile key output states for this alias, the listing first;
+// zero when neither states one.
 struct Alias {
     std::string host;
     std::string name;
@@ -446,6 +512,7 @@ struct Alias {
     std::int64_t context_length = 0;
     std::int64_t effective_context_length = 0;
     std::optional<ModelCapabilities> capabilities;
+    std::int64_t output_length = 0;
 };
 
 // One [role-bearing
@@ -465,12 +532,18 @@ struct Component {
 // The provider's selected program loading weights (vocabulary D12), identified
 // within its host and registration generation. Version is omitted when
 // unreported. Source is display provenance, never an executable path or
-// authority claim.
+// authority claim. binding is the engine's binding kind by its wire word and
+// binding_reason its recorded reason, projected from the provider's endpoint
+// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
+// the engine's Technical details; both are omitted when the provider declared
+// none.
 struct Engine {
     std::string id;
     std::string name;
     std::string version;
     std::string source;
+    std::string binding;
+    std::string binding_reason;
 };
 
 // An explicit configured content-object-to-engine association from the accepted
@@ -522,7 +595,8 @@ struct ModelObject {
 // for either way; components exists to say the family answers for a part, not a
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
-// never asked for.
+// never asked for. offered carries engine associations from kept registry model
+// offers for models the PC lacks, each with source offer.
 struct Family {
     std::string family;
     std::vector<Alias> names;
@@ -531,6 +605,7 @@ struct Family {
     std::vector<Component> components;
     std::string title;
     std::vector<ModelObject> objects;
+    std::vector<ModelEngine> offered;
 };
 
 struct ModelsSnapshot {
@@ -538,21 +613,45 @@ struct ModelsSnapshot {
     std::vector<Family> models;
 };
 
-// domain names the remote runtime a host belongs to: an oa-remote@1 host lists
-// itself, and each host that runtime reports, named <remote>/<host>, with
-// domain <remote>. The remote runtime's names, states and credential names are
-// its own; its credentials stay on it. profiles are what the host serves: those
-// its registration declares, or its wire's default (every seeded profile for a
-// host on this machine and openai-compatible, chat for another wire).
-// declared_by names what registered the host: operator for a person's
-// configuration, the product's name (ollama, lmstudio, docker-model-runner,
-// foundry-local) for a host that product's own record declared, or default for
-// a built-in address; it is omitted when unknown. A hosted host is a provider
-// endpoint reached over the network by its wire kind, one of wire_kinds or
-// <owner>/<name>@<n>. credential names the abstraction.credentials entry the
-// service applies to its listing and requests; the snapshot carries the name
-// and never a header value. A listing the applier refuses reads up false with
-// why credential:<outcome>:<name>. A host on this machine omits all three.
+// One model a host holds loaded now, as its host reports it. model is a name in
+// the host's resident list. cards are the abstraction.resource/table@1
+// resources the model occupies, card:<n>, one per card. bytes is the memory the
+// host reports the model holds. last_used is when a request last used it.
+// unload_at is when the host unloads it if nothing uses it: last_used plus the
+// holder's idle time for OA's model host, and the host's own expiry for any
+// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
+// the model and lent it to the engine, and engine when the engine read the
+// model file itself; load_reason is then the one-line reason the loan was not
+// made. Each host adapter fills what its host reports and omits the rest.
+// Display data; abstraction.resource/table@1 stays the authority for holds and
+// accounting.
+struct ResidentModel {
+    std::string model;
+    std::vector<std::string> cards;
+    std::int64_t bytes = 0;
+    std::string last_used;
+    std::string unload_at;
+    std::string loaded_by;
+    std::string load_reason;
+};
+
+// residents details each resident model its host reports facts for: its cards,
+// size, last use and unload time. domain names the remote runtime a host
+// belongs to: an oa-remote@1 host lists itself, and each host that runtime
+// reports, named <remote>/<host>, with domain <remote>. The remote runtime's
+// names, states and credential names are its own; its credentials stay on it.
+// profiles are what the host serves: those its registration declares, or its
+// wire's default (every seeded profile for a host on this machine and
+// openai-compatible, chat for another wire). declared_by names what registered
+// the host: operator for a person's configuration, the product's name (ollama,
+// lmstudio, docker-model-runner, foundry-local) for a host that product's own
+// record declared, or default for a built-in address; it is omitted when
+// unknown. A hosted host is a provider endpoint reached over the network by its
+// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
+// abstraction.credentials entry the service applies to its listing and
+// requests; the snapshot carries the name and never a header value. A listing
+// the applier refuses reads up false with why credential:<outcome>:<name>. A
+// host on this machine omits all three.
 struct HostState {
     std::string host;
     std::string base;
@@ -569,6 +668,7 @@ struct HostState {
     std::string domain;
     std::optional<std::string> availability_cause;
     std::vector<Engine> engines;
+    std::vector<ResidentModel> residents;
 };
 
 struct Ask {
@@ -628,7 +728,8 @@ struct OfferRequest {
 // profile without a context window. input is context minus the request's
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
-// the family's display name as in Family.
+// the family's display name as in Family. output is the smallest output_length
+// across the counted aliases that state one, 0 when none does.
 struct Offer {
     std::string family;
     std::vector<std::string> names;
@@ -638,6 +739,7 @@ struct Offer {
     std::int64_t input = 0;
     std::vector<std::string> unknown;
     std::string title;
+    std::int64_t output = 0;
 };
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -671,6 +773,16 @@ struct ModalityPage {
     std::vector<std::string> modalities;
     std::string next;
     bool complete = false;
+};
+
+// Signal-only invalidation of Hosts (ROUTE-D17). Changed and unchanged carry
+// the next cursor; an empty after answers changed at once with the current
+// cursor. Gap carries the supplied cursor; restart with an empty after.
+// Forbidden, unavailable and invalid carry an empty next. It carries no hosts:
+// the caller reads Hosts again.
+struct HostsObservation {
+    HostsObservationOutcome outcome{};
+    std::string next;
 };
 
 // The one refusal record every OA service carries beside a refusing outcome
@@ -925,11 +1037,17 @@ struct OARouterObserveOfferArguments {
     std::int64_t wait_ms = 0;
 };
 
+struct OARouterObserveHostsArguments {
+    std::string after;
+    std::int64_t wait_ms = 0;
+};
+
 struct OAServiceFrame {
     std::int32_t version = 0;
     std::string service;
     std::string method;
     Raw arguments;
+    std::optional<std::int64_t> timeout_ms;
 };
 
 struct OAServiceReply {
@@ -968,11 +1086,16 @@ struct OARouterOfferResult {
 struct OARouterObserveOfferResult {
     OfferObservation value;
 };
+
+struct OARouterObserveHostsResult {
+    HostsObservation value;
+};
 inline void enc_host_allowance(std::string&, const HostAllowance&, int);
 inline void enc_pick_request(std::string&, const PickRequest&, int);
 inline void enc_caller(std::string&, const Caller&, int);
 inline void enc_observation(std::string&, const Observation&, int);
 inline void enc_reasoning_support(std::string&, const ReasoningSupport&, int);
+inline void enc_voice(std::string&, const Voice&, int);
 inline void enc_model_capabilities(std::string&, const ModelCapabilities&, int);
 inline void enc_alias(std::string&, const Alias&, int);
 inline void enc_component(std::string&, const Component&, int);
@@ -981,6 +1104,7 @@ inline void enc_model_engine(std::string&, const ModelEngine&, int);
 inline void enc_model_object(std::string&, const ModelObject&, int);
 inline void enc_family(std::string&, const Family&, int);
 inline void enc_models_snapshot(std::string&, const ModelsSnapshot&, int);
+inline void enc_resident_model(std::string&, const ResidentModel&, int);
 inline void enc_host_state(std::string&, const HostState&, int);
 inline void enc_ask(std::string&, const Ask&, int);
 inline void enc_hosts_snapshot(std::string&, const HostsSnapshot&, int);
@@ -991,6 +1115,7 @@ inline void enc_offer(std::string&, const Offer&, int);
 inline void enc_offer_snapshot(std::string&, const OfferSnapshot&, int);
 inline void enc_offer_observation(std::string&, const OfferObservation&, int);
 inline void enc_modality_page(std::string&, const ModalityPage&, int);
+inline void enc_hosts_observation(std::string&, const HostsObservation&, int);
 inline void enc_endpoint_refusal_detail(std::string&, const EndpointRefusalDetail&, int);
 inline void enc_endpoint_producer_check(std::string&, const EndpointProducerCheck&, int);
 inline void enc_endpoint_service_state(std::string&, const EndpointServiceState&, int);
@@ -1002,6 +1127,7 @@ inline void enc_oa_router_hosts_arguments(std::string&, const OARouterHostsArgum
 inline void enc_oa_router_pick_arguments(std::string&, const OARouterPickArguments&, int);
 inline void enc_oa_router_offer_arguments(std::string&, const OARouterOfferArguments&, int);
 inline void enc_oa_router_observe_offer_arguments(std::string&, const OARouterObserveOfferArguments&, int);
+inline void enc_oa_router_observe_hosts_arguments(std::string&, const OARouterObserveHostsArguments&, int);
 inline void enc_oa_service_frame(std::string&, const OAServiceFrame&, int);
 inline void enc_oa_service_reply(std::string&, const OAServiceReply&, int);
 inline void enc_oa_service_error(std::string&, const OAServiceError&, int);
@@ -1011,6 +1137,7 @@ inline void enc_oa_router_hosts_result(std::string&, const OARouterHostsResult&,
 inline void enc_oa_router_pick_result(std::string&, const OARouterPickResult&, int);
 inline void enc_oa_router_offer_result(std::string&, const OARouterOfferResult&, int);
 inline void enc_oa_router_observe_offer_result(std::string&, const OARouterObserveOfferResult&, int);
+inline void enc_oa_router_observe_hosts_result(std::string&, const OARouterObserveHostsResult&, int);
 
 inline void enc_host_allowance(std::string& out, const HostAllowance& v, int depth) {
     out += '{';
@@ -1129,6 +1256,40 @@ inline void enc_reasoning_support(std::string& out, const ReasoningSupport& v, i
     out += '}';
 }
 
+inline void enc_voice(std::string& out, const Voice& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.id.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.name.size()); n > 128ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.languages.size()); n > 16ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.languages) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 35ULL) throw Refusal("bad_value",0);
+    }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "id");
+    out += ": ";
+    esc(out, v.id);
+    if (!v.name.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "name");
+        out += ": ";
+        esc(out, v.name);
+    }
+    if (!v.languages.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "languages");
+        out += ": ";
+        strs(out, v.languages, depth + 1);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_model_capabilities(std::string& out, const ModelCapabilities& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.input.size()); n > 16ULL) throw Refusal("bad_value",0);
     for (const auto& oaElement : v.input) {
@@ -1139,6 +1300,7 @@ inline void enc_model_capabilities(std::string& out, const ModelCapabilities& v,
     if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
     }
     if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.voices.size()); n > 256ULL) throw Refusal("bad_value",0);
     out += '{';
     bool first = true;
     if (!v.input.empty()) {
@@ -1194,11 +1356,48 @@ inline void enc_model_capabilities(std::string& out, const ModelCapabilities& v,
         out += ": ";
         strs(out, v.extensions, depth + 1);
     }
+    if (!v.voices.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "voices");
+        out += ": ";
+        enc_list<Voice>(out, v.voices, depth + 1, enc_voice);
+    }
+    if (v.tools_strict.has_value()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "tools_strict");
+        out += ": ";
+        out += *v.tools_strict ? "true" : "false";
+    }
+    if (v.tools_required.has_value()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "tools_required");
+        out += ": ";
+        out += *v.tools_required ? "true" : "false";
+    }
+    if (v.tools_parallel.has_value()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "tools_parallel");
+        out += ": ";
+        out += *v.tools_parallel ? "true" : "false";
+    }
     if (!first) { out += '\n'; pad(out, depth); }
     out += '}';
 }
 
 inline void enc_alias(std::string& out, const Alias& v, int depth) {
+    if (v.output_length < 0LL || v.output_length > 9223372036854775807LL) throw Refusal("bad_value",0);
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -1271,6 +1470,14 @@ inline void enc_alias(std::string& out, const Alias& v, int depth) {
         out += ": ";
         enc_model_capabilities(out, *v.capabilities, depth + 1);
     }
+    if (v.output_length != 0) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "output_length");
+        out += ": ";
+        num(out, v.output_length);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1307,6 +1514,8 @@ inline void enc_engine(std::string& out, const Engine& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.name.size()); n > 256ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.version.size()); n > 256ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.source.size()); n > 256ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.binding.size()); n > 32ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.binding_reason.size()); n > 256ULL) throw Refusal("bad_value",0);
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -1333,6 +1542,22 @@ inline void enc_engine(std::string& out, const Engine& v, int depth) {
     esc(out, "source");
     out += ": ";
     esc(out, v.source);
+    if (!v.binding.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "binding");
+        out += ": ";
+        esc(out, v.binding);
+    }
+    if (!v.binding_reason.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "binding_reason");
+        out += ": ";
+        esc(out, v.binding_reason);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1486,6 +1711,7 @@ inline void enc_model_object(std::string& out, const ModelObject& v, int depth) 
 inline void enc_family(std::string& out, const Family& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.title.size()); n > 128ULL) throw Refusal("bad_value",0);
     if (const auto n = static_cast<std::uint64_t>(v.objects.size()); n > 65536ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.offered.size()); n > 65536ULL) throw Refusal("bad_value",0);
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -1538,6 +1764,14 @@ inline void enc_family(std::string& out, const Family& v, int depth) {
         out += ": ";
         enc_list<ModelObject>(out, v.objects, depth + 1, enc_model_object);
     }
+    if (!v.offered.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "offered");
+        out += ": ";
+        enc_list<ModelEngine>(out, v.offered, depth + 1, enc_model_engine);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -1561,8 +1795,76 @@ inline void enc_models_snapshot(std::string& out, const ModelsSnapshot& v, int d
     out += '}';
 }
 
+inline void enc_resident_model(std::string& out, const ResidentModel& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.model.size()); n < 1ULL || n > 256ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.cards.size()); n > 64ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.cards) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.loaded_by.size()); n > 16ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.load_reason.size()); n > 256ULL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "model");
+    out += ": ";
+    esc(out, v.model);
+    if (!v.cards.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "cards");
+        out += ": ";
+        strs(out, v.cards, depth + 1);
+    }
+    if (v.bytes != 0) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "bytes");
+        out += ": ";
+        num(out, v.bytes);
+    }
+    if (!v.last_used.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "last_used");
+        out += ": ";
+        esc(out, write_timestamp(v.last_used));
+    }
+    if (!v.unload_at.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "unload_at");
+        out += ": ";
+        esc(out, write_timestamp(v.unload_at));
+    }
+    if (!v.loaded_by.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "loaded_by");
+        out += ": ";
+        esc(out, v.loaded_by);
+    }
+    if (!v.load_reason.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "load_reason");
+        out += ": ";
+        esc(out, v.load_reason);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_host_state(std::string& out, const HostState& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.engines.size()); n > 64ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.residents.size()); n > 256ULL) throw Refusal("bad_value",0);
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -1668,6 +1970,14 @@ inline void enc_host_state(std::string& out, const HostState& v, int depth) {
         esc(out, "engines");
         out += ": ";
         enc_list<Engine>(out, v.engines, depth + 1, enc_engine);
+    }
+    if (!v.residents.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "residents");
+        out += ": ";
+        enc_list<ResidentModel>(out, v.residents, depth + 1, enc_resident_model);
     }
     out += '\n';
     pad(out, depth);
@@ -1877,6 +2187,7 @@ inline void enc_offer_request(std::string& out, const OfferRequest& v, int depth
 
 inline void enc_offer(std::string& out, const Offer& v, int depth) {
     if (const auto n = static_cast<std::uint64_t>(v.title.size()); n > 128ULL) throw Refusal("bad_value",0);
+    if (v.output < 0LL || v.output > 9223372036854775807LL) throw Refusal("bad_value",0);
     out += '{';
     out += '\n';
     pad(out, depth + 1);
@@ -1928,6 +2239,14 @@ inline void enc_offer(std::string& out, const Offer& v, int depth) {
         esc(out, "title");
         out += ": ";
         esc(out, v.title);
+    }
+    if (v.output != 0) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "output");
+        out += ": ";
+        num(out, v.output);
     }
     out += '\n';
     pad(out, depth);
@@ -2023,6 +2342,27 @@ inline void enc_modality_page(std::string& out, const ModalityPage& v, int depth
     esc(out, "complete");
     out += ": ";
     out += v.complete ? "true" : "false";
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_hosts_observation(std::string& out, const HostsObservation& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.next.size(); ++i) { const auto c = static_cast<unsigned char>(v.next[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.next.size() && static_cast<unsigned char>(v.next[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (wire_name(v.outcome).empty()) throw Refusal("bad_enum", 0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out += ": ";
+    esc(out, std::string(wire_name(v.outcome)));
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "next");
+    out += ": ";
+    esc(out, v.next);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2375,6 +2715,27 @@ inline void enc_oa_router_observe_offer_arguments(std::string& out, const OARout
     out += '}';
 }
 
+inline void enc_oa_router_observe_hosts_arguments(std::string& out, const OARouterObserveHostsArguments& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "after");
+    out += ": ";
+    esc(out, v.after);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wait_ms");
+    out += ": ";
+    num(out, v.wait_ms);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
 inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int depth) {
     out += '{';
     out += '\n';
@@ -2400,6 +2761,14 @@ inline void enc_oa_service_frame(std::string& out, const OAServiceFrame& v, int 
     esc(out, "arguments");
     out += ": ";
     out += v.arguments;
+    if (v.timeout_ms.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "timeout_ms");
+        out += ": ";
+        num(out, *v.timeout_ms);
+    }
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2526,6 +2895,18 @@ inline void enc_oa_router_observe_offer_result(std::string& out, const OARouterO
     esc(out, "value");
     out += ": ";
     enc_offer_observation(out, v.value, depth + 1);
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_oa_router_observe_hosts_result(std::string& out, const OARouterObserveHostsResult& v, int depth) {
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "value");
+    out += ": ";
+    enc_hosts_observation(out, v.value, depth + 1);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -2985,6 +3366,7 @@ inline PickRequest decode_pick_request(Reader& r);
 inline Caller decode_caller(Reader& r);
 inline Observation decode_observation(Reader& r);
 inline ReasoningSupport decode_reasoning_support(Reader& r);
+inline Voice decode_voice(Reader& r);
 inline ModelCapabilities decode_model_capabilities(Reader& r);
 inline Alias decode_alias(Reader& r);
 inline Component decode_component(Reader& r);
@@ -2993,6 +3375,7 @@ inline ModelEngine decode_model_engine(Reader& r);
 inline ModelObject decode_model_object(Reader& r);
 inline Family decode_family(Reader& r);
 inline ModelsSnapshot decode_models_snapshot(Reader& r);
+inline ResidentModel decode_resident_model(Reader& r);
 inline HostState decode_host_state(Reader& r);
 inline Ask decode_ask(Reader& r);
 inline HostsSnapshot decode_hosts_snapshot(Reader& r);
@@ -3003,6 +3386,7 @@ inline Offer decode_offer(Reader& r);
 inline OfferSnapshot decode_offer_snapshot(Reader& r);
 inline OfferObservation decode_offer_observation(Reader& r);
 inline ModalityPage decode_modality_page(Reader& r);
+inline HostsObservation decode_hosts_observation(Reader& r);
 inline EndpointRefusalDetail decode_endpoint_refusal_detail(Reader& r);
 inline EndpointProducerCheck decode_endpoint_producer_check(Reader& r);
 inline EndpointServiceState decode_endpoint_service_state(Reader& r);
@@ -3014,6 +3398,7 @@ inline OARouterHostsArguments decode_oa_router_hosts_arguments(Reader& r);
 inline OARouterPickArguments decode_oa_router_pick_arguments(Reader& r);
 inline OARouterOfferArguments decode_oa_router_offer_arguments(Reader& r);
 inline OARouterObserveOfferArguments decode_oa_router_observe_offer_arguments(Reader& r);
+inline OARouterObserveHostsArguments decode_oa_router_observe_hosts_arguments(Reader& r);
 inline OAServiceFrame decode_oa_service_frame(Reader& r);
 inline OAServiceReply decode_oa_service_reply(Reader& r);
 inline OAServiceError decode_oa_service_error(Reader& r);
@@ -3023,6 +3408,7 @@ inline OARouterHostsResult decode_oa_router_hosts_result(Reader& r);
 inline OARouterPickResult decode_oa_router_pick_result(Reader& r);
 inline OARouterOfferResult decode_oa_router_offer_result(Reader& r);
 inline OARouterObserveOfferResult decode_oa_router_observe_offer_result(Reader& r);
+inline OARouterObserveHostsResult decode_oa_router_observe_hosts_result(Reader& r);
 
 inline HostAllowance decode_host_allowance(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
@@ -3238,6 +3624,57 @@ inline ReasoningSupport decode_reasoning_support(Reader& r) {
     return v;
 }
 
+inline Voice decode_voice(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    Voice v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "id") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.id = r.str();
+            } else if (key == "name") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.name = r.str();
+            } else if (key == "languages") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.languages = r.str_list();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.id.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.name.size()); n > 128ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.languages.size()); n > 16ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.languages) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 35ULL) r.refuse("bad_value");
+    }
+    return v;
+}
+
 inline ModelCapabilities decode_model_capabilities(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -3279,6 +3716,22 @@ inline ModelCapabilities decode_model_capabilities(Reader& r) {
                 if (seen & 32u) r.refuse("duplicate_field");
                 seen |= 32u;
                 v.extensions = r.str_list();
+            } else if (key == "voices") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.voices = decode_list<Voice>(r, decode_voice);
+            } else if (key == "tools_strict") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.tools_strict = r.boolean();
+            } else if (key == "tools_required") {
+                if (seen & 256u) r.refuse("duplicate_field");
+                seen |= 256u;
+                v.tools_required = r.boolean();
+            } else if (key == "tools_parallel") {
+                if (seen & 512u) r.refuse("duplicate_field");
+                seen |= 512u;
+                v.tools_parallel = r.boolean();
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3300,6 +3753,7 @@ inline ModelCapabilities decode_model_capabilities(Reader& r) {
     if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
     }
     if (const auto n = static_cast<std::uint64_t>(v.extensions.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.voices.size()); n > 256ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -3360,6 +3814,10 @@ inline Alias decode_alias(Reader& r) {
                 if (seen & 512u) r.refuse("duplicate_field");
                 seen |= 512u;
                 v.capabilities = decode_model_capabilities(r);
+            } else if (key == "output_length") {
+                if (seen & 1024u) r.refuse("duplicate_field");
+                seen |= 1024u;
+                v.output_length = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3373,6 +3831,7 @@ inline Alias decode_alias(Reader& r) {
     ++r.pos;
     --r.depth;
     if ((seen & 15u) != 15u) r.refuse("missing_field");
+    if (v.output_length < 0LL || v.output_length > 9223372036854775807LL) r.refuse("bad_value");
     return v;
 }
 
@@ -3454,6 +3913,14 @@ inline Engine decode_engine(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.source = r.str();
+            } else if (key == "binding") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.binding = r.str();
+            } else if (key == "binding_reason") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.binding_reason = r.str();
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3471,6 +3938,8 @@ inline Engine decode_engine(Reader& r) {
     if (const auto n = static_cast<std::uint64_t>(v.name.size()); n > 256ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.version.size()); n > 256ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.source.size()); n > 256ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.binding.size()); n > 32ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.binding_reason.size()); n > 256ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -3672,6 +4141,10 @@ inline Family decode_family(Reader& r) {
                 if (seen & 64u) r.refuse("duplicate_field");
                 seen |= 64u;
                 v.objects = decode_list<ModelObject>(r, decode_model_object);
+            } else if (key == "offered") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.offered = decode_list<ModelEngine>(r, decode_model_engine);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3687,6 +4160,7 @@ inline Family decode_family(Reader& r) {
     if ((seen & 3u) != 3u) r.refuse("missing_field");
     if (const auto n = static_cast<std::uint64_t>(v.title.size()); n > 128ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.objects.size()); n > 65536ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.offered.size()); n > 65536ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -3728,6 +4202,74 @@ inline ModelsSnapshot decode_models_snapshot(Reader& r) {
     ++r.pos;
     --r.depth;
     if ((seen & 3u) != 3u) r.refuse("missing_field");
+    return v;
+}
+
+inline ResidentModel decode_resident_model(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    ResidentModel v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "model") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.model = r.str();
+            } else if (key == "cards") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.cards = r.str_list();
+            } else if (key == "bytes") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.bytes = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "last_used") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.last_used = read_timestamp(r);
+            } else if (key == "unload_at") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.unload_at = read_timestamp(r);
+            } else if (key == "loaded_by") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.loaded_by = r.str();
+            } else if (key == "load_reason") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.load_reason = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.model.size()); n < 1ULL || n > 256ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.cards.size()); n > 64ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.cards) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.loaded_by.size()); n > 16ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.load_reason.size()); n > 256ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -3808,6 +4350,10 @@ inline HostState decode_host_state(Reader& r) {
                 if (seen & 16384u) r.refuse("duplicate_field");
                 seen |= 16384u;
                 v.engines = decode_list<Engine>(r, decode_engine);
+            } else if (key == "residents") {
+                if (seen & 32768u) r.refuse("duplicate_field");
+                seen |= 32768u;
+                v.residents = decode_list<ResidentModel>(r, decode_resident_model);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -3822,6 +4368,7 @@ inline HostState decode_host_state(Reader& r) {
     --r.depth;
     if ((seen & 127u) != 127u) r.refuse("missing_field");
     if (const auto n = static_cast<std::uint64_t>(v.engines.size()); n > 64ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.residents.size()); n > 256ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -4155,6 +4702,10 @@ inline Offer decode_offer(Reader& r) {
                 if (seen & 128u) r.refuse("duplicate_field");
                 seen |= 128u;
                 v.title = r.str();
+            } else if (key == "output") {
+                if (seen & 256u) r.refuse("duplicate_field");
+                seen |= 256u;
+                v.output = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -4169,6 +4720,7 @@ inline Offer decode_offer(Reader& r) {
     --r.depth;
     if ((seen & 63u) != 63u) r.refuse("missing_field");
     if (const auto n = static_cast<std::uint64_t>(v.title.size()); n > 128ULL) r.refuse("bad_value");
+    if (v.output < 0LL || v.output > 9223372036854775807LL) r.refuse("bad_value");
     return v;
 }
 
@@ -4334,6 +4886,55 @@ inline ModalityPage decode_modality_page(Reader& r) {
     if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 256ULL) r.refuse("bad_value");
     if (wire_outcome) {
         const auto parsed = parse_modality_outcome(*wire_outcome);
+        if (!parsed) r.refuse("bad_enum");
+        v.outcome = *parsed;
+    }
+    return v;
+}
+
+inline HostsObservation decode_hosts_observation(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    HostsObservation v;
+    std::map<std::string, bool> unknown_keys;
+    std::optional<std::string> wire_outcome;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "outcome") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                wire_outcome = r.str();
+            } else if (key == "next") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.next = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.next.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.next.size(); ++i) { const auto c = static_cast<unsigned char>(v.next[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.next.size() && static_cast<unsigned char>(v.next[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (wire_outcome) {
+        const auto parsed = parse_hosts_observation_outcome(*wire_outcome);
         if (!parsed) r.refuse("bad_enum");
         v.outcome = *parsed;
     }
@@ -4903,6 +5504,48 @@ inline OARouterObserveOfferArguments decode_oa_router_observe_offer_arguments(Re
     return v;
 }
 
+inline OARouterObserveHostsArguments decode_oa_router_observe_hosts_arguments(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARouterObserveHostsArguments v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "after") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.after = r.str();
+            } else if (key == "wait_ms") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.wait_ms = r.integer(INT64_MIN, INT64_MAX);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 3u) != 3u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.after.size()); n > 256ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.after.size(); ++i) { const auto c = static_cast<unsigned char>(v.after[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.after.size() && static_cast<unsigned char>(v.after[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (v.wait_ms < 0LL || v.wait_ms > 30000LL) r.refuse("bad_value");
+    return v;
+}
+
 inline OAServiceFrame decode_oa_service_frame(Reader& r) {
     if (r.at() != '{') r.refuse("wrong_type");
     r.enter();
@@ -4935,6 +5578,10 @@ inline OAServiceFrame decode_oa_service_frame(Reader& r) {
                 if (seen & 8u) r.refuse("duplicate_field");
                 seen |= 8u;
                 v.arguments = r.raw_value();
+            } else if (key == "timeout_ms") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.timeout_ms = r.integer(INT64_MIN, INT64_MAX);
             } else {
                 r.refuse("unknown_field");
             }
@@ -5250,6 +5897,41 @@ inline OARouterObserveOfferResult decode_oa_router_observe_offer_result(Reader& 
     return v;
 }
 
+inline OARouterObserveHostsResult decode_oa_router_observe_hosts_result(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    OARouterObserveHostsResult v;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "value") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.value = decode_hosts_observation(r);
+            } else {
+                r.refuse("unknown_field");
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    return v;
+}
+
 }  // namespace detail
 
 inline std::string encode(const PickRequest& v) {
@@ -5343,6 +6025,21 @@ template <> inline ReasoningSupport from_json<ReasoningSupport>(std::string_view
     detail::Reader r{data};
     r.skip_ws();
     ReasoningSupport v = detail::decode_reasoning_support(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const Voice& v) {
+    std::string out;
+    detail::enc_voice(out, v, 0);
+    return out;
+}
+
+template <> inline Voice from_json<Voice>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    Voice v = detail::decode_voice(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -5463,6 +6160,21 @@ template <> inline ModelsSnapshot from_json<ModelsSnapshot>(std::string_view dat
     detail::Reader r{data};
     r.skip_ws();
     ModelsSnapshot v = detail::decode_models_snapshot(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const ResidentModel& v) {
+    std::string out;
+    detail::enc_resident_model(out, v, 0);
+    return out;
+}
+
+template <> inline ResidentModel from_json<ResidentModel>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    ResidentModel v = detail::decode_resident_model(r);
     r.skip_ws();
     if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
     return v;
@@ -5618,6 +6330,21 @@ template <> inline ModalityPage from_json<ModalityPage>(std::string_view data) {
     return v;
 }
 
+inline std::string to_json(const HostsObservation& v) {
+    std::string out;
+    detail::enc_hosts_observation(out, v, 0);
+    return out;
+}
+
+template <> inline HostsObservation from_json<HostsObservation>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    HostsObservation v = detail::decode_hosts_observation(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const EndpointRefusalDetail& v) {
     std::string out;
     detail::enc_endpoint_refusal_detail(out, v, 0);
@@ -5713,16 +6440,54 @@ inline OAServiceFrame service_payload(std::string_view frame){Reader r{frame};r.
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+struct ServiceRetime {
+ OAServiceFrame& request;
+ void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
+  request.timeout_ms=remaining_ms;
+  rebuilt.clear();
+  enc_oa_service_frame(rebuilt,request,0);
+  service_payload(rebuilt);
+ }
+};
+template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
+ return Access::exchange(transport,frame,ServiceRetime{request});
+}
+template<class Transport>
+decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
+ return transport.exchange_frame(frame);
+}
 inline Raw service_response(std::string_view frame,std::string_view service,std::string_view method){
  Reader r{frame};r.skip_ws();auto v=decode_oa_service_reply(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");if(v.version!=1)throw DispatchError("unknown_version");if(v.service!=service||v.method!=method)throw DispatchError("mismatched_response");
  if(!v.ok){Reader e{v.payload};e.depth=1;e.skip_ws();auto error=decode_oa_service_error(e);e.skip_ws();if(e.pos!=e.buf.size())e.refuse("trailing_bytes");if(error.code.empty())throw DispatchError("invalid_error");throw ServiceError(error.code,error.message);}return v.payload;
 }
 inline std::string service_reply(const OAServiceFrame& request,const Raw& payload,const ServiceError* error=nullptr){
  OAServiceReply reply;reply.version=1;reply.service=request.service;reply.method=request.method;reply.ok=error==nullptr;reply.payload=payload;
- if(error){OAServiceError e;e.code=error->code.empty()?"handler_error":error->code;e.message=error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
+ if(error){OAServiceError e;e.code=error->code.empty()?"internal":error->code;e.message=error->code.empty()?"handler failed":error->message;reply.payload.clear();enc_oa_service_error(reply.payload,e,1);}
  std::string frame;enc_oa_service_reply(frame,reply,0);Reader r{frame};r.skip_ws();decode_oa_service_reply(r);return frame;
 }
 }  // namespace detail
+// The context a handler call runs under (abstraction-ipc IPC-A1, IPC-D5):
+// the caller's remaining time the frame carried as timeout_ms, and a flag the
+// receiver sets when the caller's connection closes. A handler reads it
+// through call_context() and stops its work once done().
+struct CallContext{
+ std::optional<std::chrono::steady_clock::time_point> deadline;
+ const std::atomic<bool>* closed=nullptr;
+ // Time left before the deadline, never below zero; none without one.
+ std::optional<std::chrono::milliseconds> remaining()const{if(!deadline)return std::nullopt;auto left=std::chrono::duration_cast<std::chrono::milliseconds>(*deadline-std::chrono::steady_clock::now());return left.count()<0?std::chrono::milliseconds(0):left;}
+ // Whether the caller's deadline passed or its connection closed.
+ bool done()const{if(closed&&closed->load())return true;return deadline&&std::chrono::steady_clock::now()>=*deadline;}
+};
+namespace detail {
+inline thread_local const CallContext* current_call=nullptr;
+struct CallScope{const CallContext* prior;explicit CallScope(const CallContext* c):prior(current_call){current_call=c;}~CallScope(){current_call=prior;}CallScope(const CallScope&)=delete;CallScope& operator=(const CallScope&)=delete;};
+inline CallContext call_context_of(const OAServiceFrame& v,const std::atomic<bool>* closed){CallContext c;c.closed=closed;if(v.timeout_ms&&*v.timeout_ms<=std::int64_t(86400000)*36500){auto ms=*v.timeout_ms<0?0:*v.timeout_ms;c.deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(ms);}return c;}
+}  // namespace detail
+// The CallContext of the handler call running on this thread; outside one, a
+// context with no deadline that never closes.
+inline CallContext call_context(){return detail::current_call?*detail::current_call:CallContext{};}
 
 // The base-protocol service every dispatcher answers beside its own.
 inline constexpr std::string_view kEndpointContract="abstraction.facade/endpoint@1";
@@ -5781,37 +6546,38 @@ virtual HostsSnapshot hosts(const bool& fresh)=0;
 virtual PickResult pick(const PickRequest& request)=0;
 virtual OfferSnapshot offer(const OfferRequest& request)=0;
 virtual OfferObservation observe_offer(const OfferRequest& request,const std::string& cursor,const std::int64_t& wait_ms)=0;
+virtual HostsObservation observe_hosts(const std::string& after,const std::int64_t& wait_ms)=0;
 };
 template<class Transport>struct RouterClient:Router{Transport& transport_;explicit RouterClient(Transport&t):transport_(t){}
 ModalityPage modalities(const std::string& cursor,const std::int64_t& limit)override{detail::OARouterModalitiesArguments args;
 args.cursor=cursor;
 args.limit=limit;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Modalities";detail::enc_oa_router_modalities_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_modalities_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_modalities_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ModelsSnapshot models(const bool& fresh)override{detail::OARouterModelsArguments args;
 args.fresh=fresh;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Models";detail::enc_oa_router_models_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_models_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_models_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 HostsSnapshot hosts(const bool& fresh)override{detail::OARouterHostsArguments args;
 args.fresh=fresh;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Hosts";detail::enc_oa_router_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PickResult pick(const PickRequest& request)override{detail::OARouterPickArguments args;
 args.request=request;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Pick";detail::enc_oa_router_pick_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_pick_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_pick_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 OfferSnapshot offer(const OfferRequest& request)override{detail::OARouterOfferArguments args;
 args.request=request;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Offer";detail::enc_oa_router_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 OfferObservation observe_offer(const OfferRequest& request,const std::string& cursor,const std::int64_t& wait_ms)override{detail::OARouterObserveOfferArguments args;
@@ -5819,9 +6585,23 @@ args.request=request;
 args.cursor=cursor;
 args.wait_ms=wait_ms;
 detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveOffer";detail::enc_oa_router_observe_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=transport_.exchange_frame(frame);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
+HostsObservation observe_hosts(const std::string& after,const std::int64_t& wait_ms)override{detail::OARouterObserveHostsArguments args;
+args.after=after;
+args.wait_ms=wait_ms;
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveHosts";detail::enc_oa_router_observe_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+return result.value;
+}
+auto observe_hosts_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OARouterObserveHostsArguments _observe_args;
+_observe_args.after=after;
+_observe_args.wait_ms=wait_ms;
+using PageType=HostsObservation;struct Range {struct End{};struct Iterator {RouterClient* client;detail::OARouterObserveHostsArguments* args;PageType* value;bool* closed;
+Iterator& operator++(){if(!*closed){auto page=client->observe_hosts(args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
+const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
+};RouterClient* client;detail::OARouterObserveHostsArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
 };
 struct RouterService{inline static constexpr std::string_view kWireName="abstraction.router/router@1";inline static constexpr std::string_view kCapability="abstraction.router";template<class Transport>using Client=RouterClient<Transport>;};
 struct RouterDispatcher:FrameWriter,FrameExchanger{Router&handler;explicit RouterDispatcher(Router&h):handler(h){}
@@ -5829,7 +6609,7 @@ struct RouterDispatcher:FrameWriter,FrameExchanger{Router&handler;explicit Route
 template<class H,class=decltype(static_cast<Router&>(*static_cast<H*>(nullptr)))>explicit RouterDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.router/router@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:8a9045daebcf3d01392413bf80f4b023134004c28aac079a74dfd5140c73c47d";}
+std::string describe_service_definition_hash()const{return "sha256:73806805a304857cd806e85dd254ee210da8807edc4ffbf6b6a36868b75bd793";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.router/router@1")throw DispatchError("unknown_service");
 if(v.method=="Modalities"){
@@ -5844,8 +6624,15 @@ if(v.method=="Offer"){
 throw DispatchError("wrong_mode");}
 if(v.method=="ObserveOffer"){
 throw DispatchError("wrong_mode");}
+if(v.method=="ObserveHosts"){
+throw DispatchError("wrong_mode");}
 throw DispatchError("unknown_method");}
-std::string exchange_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.router/router@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+std::string exchange_frame(std::string_view frame)override{return exchange_frame(frame,nullptr);}
+// Answers frame. closed, a flag the receiver sets when the caller's connection
+// closes, and the frame's timeout_ms make the CallContext the handler reads
+// through call_context().
+std::string exchange_frame(std::string_view frame,const std::atomic<bool>* closed){auto v=detail::service_payload(frame);if(v.service==kEndpointContract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service==kEndpointV2Contract)return describe_endpoint(frame,std::string(),std::string(),*this);if(v.service!="abstraction.router/router@1"){ServiceError e("unknown_service","");return detail::service_reply(v,"",&e);}
+const CallContext call=detail::call_context_of(v,closed);detail::CallScope scope(&call);
 try{
 if(v.method=="Modalities"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_router_modalities_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_modalities(args);return detail::service_reply(v,payload);}
@@ -5859,6 +6646,8 @@ if(v.method=="Offer"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_router_offer_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_offer(args);return detail::service_reply(v,payload);}
 if(v.method=="ObserveOffer"){
 detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_router_observe_offer_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_offer(args);return detail::service_reply(v,payload);}
+if(v.method=="ObserveHosts"){
+detail::Reader r{v.arguments};r.depth=1;r.skip_ws();auto args=detail::decode_oa_router_observe_hosts_arguments(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");auto payload=invoke_observe_hosts(args);return detail::service_reply(v,payload);}
 throw ServiceError("unknown_method","");}catch(const ServiceError&e){return detail::service_reply(v,"",&e);}catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 private:
@@ -5866,7 +6655,7 @@ Raw invoke_modalities(const detail::OARouterModalitiesArguments&args){
 ModalityPage result{};
 try{
 result=handler.modalities(args.cursor,args.limit);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterModalitiesResult value;
 value.value=result;
@@ -5877,7 +6666,7 @@ Raw invoke_models(const detail::OARouterModelsArguments&args){
 ModelsSnapshot result{};
 try{
 result=handler.models(args.fresh);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterModelsResult value;
 value.value=result;
@@ -5888,7 +6677,7 @@ Raw invoke_hosts(const detail::OARouterHostsArguments&args){
 HostsSnapshot result{};
 try{
 result=handler.hosts(args.fresh);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterHostsResult value;
 value.value=result;
@@ -5899,7 +6688,7 @@ Raw invoke_pick(const detail::OARouterPickArguments&args){
 PickResult result{};
 try{
 result=handler.pick(args.request);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterPickResult value;
 value.value=result;
@@ -5910,7 +6699,7 @@ Raw invoke_offer(const detail::OARouterOfferArguments&args){
 OfferSnapshot result{};
 try{
 result=handler.offer(args.request);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterOfferResult value;
 value.value=result;
@@ -5921,11 +6710,22 @@ Raw invoke_observe_offer(const detail::OARouterObserveOfferArguments&args){
 OfferObservation result{};
 try{
 result=handler.observe_offer(args.request,args.cursor,args.wait_ms);
-}catch(const ServiceError&){throw;}catch(...){throw ServiceError("handler_error","handler failed");}
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
 try{
 detail::OARouterObserveOfferResult value;
 value.value=result;
 Raw payload;detail::enc_oa_router_observe_offer_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_router_observe_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
+}catch(...){throw ServiceError("invalid_result","");}
+}
+Raw invoke_observe_hosts(const detail::OARouterObserveHostsArguments&args){
+HostsObservation result{};
+try{
+result=handler.observe_hosts(args.after,args.wait_ms);
+}catch(const ServiceError&){throw;}catch(...){throw ServiceError("internal","handler failed");}
+try{
+detail::OARouterObserveHostsResult value;
+value.value=result;
+Raw payload;detail::enc_oa_router_observe_hosts_result(payload,value,1);detail::Reader r{payload};r.depth=1;r.skip_ws();detail::decode_oa_router_observe_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");return payload;
 }catch(...){throw ServiceError("invalid_result","");}
 }
 private:

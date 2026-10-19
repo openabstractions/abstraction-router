@@ -237,18 +237,6 @@ func oneToken(endpoint, model string) (string, error) {
 		out.Model, out.Usage.Completion, c.FinishReason, c.Message.Content, c.Message.Reasoning), nil
 }
 
-func get(t *testing.T, url string) string {
-	t.Helper()
-	resp, err := http.Get(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	buf := new(bytes.Buffer)
-	buf.ReadFrom(resp.Body)
-	return resp.Status + " " + buf.String()
-}
-
 // gib is what one program holds after the request, summed over its rows: a
 // program with two processes on the card has two of them.
 func gib(hs []Holder, program string) float64 {

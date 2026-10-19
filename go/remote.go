@@ -3,9 +3,11 @@ package router
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/openabstractions/abstraction-identity/listen"
@@ -87,6 +89,7 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 		resident: func(context.Context, *Host) ([]string, error) { return nil, nil }}
 	h.listing = func(ctx context.Context, h *Host, _ map[string]string) ([]string, error) {
 		models, err := h.remote.client(ctx).Models(false)
+		noteSurveySourceRead(ctx, err == nil)
 		if err != nil {
 			h.remote.mu.Lock()
 			h.remote.objects = nil
@@ -121,10 +124,17 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 				if !has(out, a.Name) {
 					out = append(out, a.Name)
 				}
-				observed := modelContext{maximum: a.ContextLength, effective: a.EffectiveContextLength}
-				if prior, seen := contexts[a.Name]; !seen || smallerBound(observed, prior) {
-					contexts[a.Name] = observed
+				observed := modelContext{maximum: a.ContextLength, effective: a.EffectiveContextLength, output: a.OutputLength}
+				prior, seen := contexts[a.Name]
+				if seen && !smallerBound(observed, prior) {
+					observed.maximum, observed.effective = prior.maximum, prior.effective
 				}
+				// Two remote aliases of one name keep the smaller stated output
+				// limit, as they keep the tighter context bound.
+				if seen && prior.output > 0 && (observed.output <= 0 || prior.output < observed.output) {
+					observed.output = prior.output
+				}
+				contexts[a.Name] = observed
 				if len(a.Profiles) == 0 {
 					unreported[a.Name] = true
 				}
@@ -221,12 +231,98 @@ func (h *Host) remoteHosts(ctx context.Context) ([]HostState, error) {
 			cause = AvailabilityCause(*s.AvailabilityCause)
 		}
 		out = append(out, HostState{Host: h.Name + "/" + s.Host, Base: s.Base, Up: s.Up, Why: s.Why, Installed: int(s.Installed), Resident: s.Resident,
-			Servable: s.Servable, Hosted: s.Hosted, Wire: s.Wire, Credential: s.Credential, DeclaredBy: s.DeclaredBy, Profiles: s.Profiles, Domain: h.Name, AvailabilityCause: cause, Engines: s.Engines})
+			Servable: s.Servable, Hosted: s.Hosted, Wire: s.Wire, Credential: s.Credential, DeclaredBy: s.DeclaredBy, Profiles: s.Profiles, Domain: h.Name, AvailabilityCause: cause, Engines: s.Engines,
+			Residents: residentsOf(fromWireResidents(s.Residents), s.Resident)})
 	}
 	return out, nil
+}
+
+// fromWireResidents reads a remote runtime's resident details; a timestamp
+// that does not parse is left out.
+func fromWireResidents(in []wire.ResidentModel) []ResidentModel {
+	var out []ResidentModel
+	for _, m := range in {
+		model := ResidentModel{Model: m.Model, Cards: m.Cards, Bytes: m.Bytes, LoadedBy: m.LoadedBy, LoadReason: m.LoadReason}
+		if at, err := time.Parse(time.RFC3339Nano, m.LastUsed); err == nil {
+			model.LastUsed = at
+		}
+		if at, err := time.Parse(time.RFC3339Nano, m.UnloadAt); err == nil {
+			model.UnloadAt = at
+		}
+		out = append(out, model)
+	}
+	return out
 }
 
 // remoteOffer asks the remote runtime's own router@1 Offer.
 func (h *Host) remoteOffer(ctx context.Context, request wire.OfferRequest) (wire.OfferSnapshot, error) {
 	return h.remote.client(ctx).Offer(request)
+}
+
+var errPairedOfferWait = errors.New("router: waiting for the paired Offer ended")
+
+type pairedOfferCompletion struct {
+	answer   wire.OfferSnapshot
+	err      error
+	finished time.Time
+}
+
+type pairedOfferWork struct {
+	done    chan struct{}
+	receipt atomic.Pointer[pairedOfferCompletion]
+}
+
+// Await keeps a timely completed reply over the wait's expiration, including
+// an authenticated refusal or an ordinary transport error. Only expiration
+// of the actual local wait can authorize a cached-age fallback.
+func awaitPairedOffer(ctx context.Context, work *pairedOfferWork) (wire.OfferSnapshot, error) {
+	select {
+	case <-work.done:
+	case <-ctx.Done():
+	}
+	result := work.receipt.Load()
+	if result == nil {
+		return wire.OfferSnapshot{}, errors.Join(errPairedOfferWait, ctx.Err())
+	}
+	if deadline, ok := ctx.Deadline(); ok && !result.finished.Before(deadline) {
+		return wire.OfferSnapshot{}, errors.Join(errPairedOfferWait, context.DeadlineExceeded)
+	}
+	return result.answer, result.err
+}
+
+// readPairedOffer keeps reciprocal or timed-out calls from duplicating the
+// same outgoing occurrence. A late reply cannot reach the paired projection.
+func (r *Router) readPairedOffer(ctx context.Context, h *Host, request wire.OfferRequest) (wire.OfferSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.OfferSnapshot{}, errors.Join(errPairedOfferWait, err)
+	}
+	key := surveyKey(h)
+	r.mu.Lock()
+	if work := r.pairedOffers[key]; work != nil && work.receipt.Load() == nil {
+		r.mu.Unlock()
+		return wire.OfferSnapshot{}, errPeerSurveyInProgress
+	}
+	if r.pairedOffers == nil {
+		r.pairedOffers = map[surveySourceKey]*pairedOfferWork{}
+	}
+	work := &pairedOfferWork{done: make(chan struct{})}
+	r.pairedOffers[key] = work
+	r.mu.Unlock()
+	go func() {
+		var answer wire.OfferSnapshot
+		err := ctx.Err()
+		if err == nil {
+			answer, err = h.remoteOffer(ctx, request)
+		}
+		// Deliver the completed response before taking the Router lock to
+		// release ownership. The lock cannot turn a refusal into a timeout.
+		work.receipt.Store(&pairedOfferCompletion{answer: answer, err: err, finished: time.Now()})
+		close(work.done)
+		r.mu.Lock()
+		if r.pairedOffers[key] == work {
+			delete(r.pairedOffers, key)
+		}
+		r.mu.Unlock()
+	}()
+	return awaitPairedOffer(ctx, work)
 }

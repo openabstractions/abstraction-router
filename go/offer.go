@@ -3,10 +3,14 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	watch "github.com/openabstractions/abstraction-watch/go"
 )
 
 // profileDefaultContext is the catalogue's per-use context_default
@@ -64,6 +68,17 @@ type offerFold struct {
 	windowUnknown bool
 	bound         int64
 	source        string
+	// output is the smallest output limit a counted alias states, 0 while
+	// none states one.
+	output int64
+}
+
+// countOutput keeps the smaller of the fold's output limit and limit; a
+// limit of 0 states none.
+func (f *offerFold) countOutput(limit int64) {
+	if limit > 0 && (f.output == 0 || limit < f.output) {
+		f.output = limit
+	}
 }
 
 func (f *offerFold) count(bound int64, source string) {
@@ -100,25 +115,87 @@ func (r *Router) Offer(req Request) ([]Offer, time.Time, error) {
 // after req.Reserve (ROUTE-D8). A remote runtime's families come from its
 // own router@1 Offer, folded into the local family by the minimum context;
 // a remote that answers unknown_method is folded from the aliases its Models
-// listed, and a remote whose Offer fails otherwise counts nothing (ROUTE-S4). The fold reads the survey in memory and asks no server
-// on this machine.
+// listed. A paired deadline can keep that peer's prior projected reading
+// (ROUTE-D12), while other Offer failures count nothing (ROUTE-S4). The fold
+// reads the survey in memory and asks no server on this machine.
 func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.Time, error) {
-	if req.Fresh {
-		if err := r.freshSurvey(ctx); err != nil {
-			return nil, time.Time{}, err
-		}
+	offerDeadline := time.Now().Add(freshSurveyBound)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-observeReplyMargin).Before(offerDeadline) {
+		offerDeadline = deadline.Add(-observeReplyMargin)
 	}
+	offerCtx, cancelOffer := context.WithDeadline(ctx, offerDeadline)
+	defer cancelOffer()
+	readCtx := ctx
+	if req.Fresh {
+		readCtx = offerCtx
+	}
+	s, err := r.latest(readCtx, req.Fresh, "")
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	var pairedWaitErr error
+	offers, at, err := r.offerSnapshot(ctx, req, s, func(h *Host) remoteOfferReading {
+		remoteCtx, cancel := context.WithTimeout(offerCtx, 15*time.Second)
+		defer cancel()
+		answer, err := r.readPairedOffer(remoteCtx, h, wire.OfferRequest{Profile: req.Profile, Placement: wire.PlacementAny, Reserve: req.Reserve, Fresh: req.Fresh})
+		if err == nil && answer.Outcome == wire.OfferOutcomeOffered {
+			return remoteOfferReading{offers: answer.Offers, at: time.UnixMilli(time.Now().UnixMilli() - max(answer.Observation.CacheAgeMs, 0)), accepted: true}
+		}
+		if errors.Is(err, errPeerSurveyInProgress) || errors.Is(err, errPairedOfferWait) {
+			pairedWaitErr = errors.Join(pairedWaitErr, err)
+		}
+		var refused *wire.ServiceError
+		serviceRefusal := errors.As(err, &refused)
+		return remoteOfferReading{
+			late:     errors.Is(err, errPairedOfferWait) && errors.Is(err, context.DeadlineExceeded),
+			fallback: serviceRefusal && refused.Code == wire.ServiceErrorCodeUnknownMethod,
+			withdraw: err == nil && (answer.Outcome == wire.OfferOutcomeNotPermitted || answer.Outcome == wire.OfferOutcomeForbidden) ||
+				serviceRefusal && (refused.Code == wire.ServiceErrorCodeCallerRefused || refused.Code == wire.ServiceErrorCode("forbidden")),
+		}
+	})
+	if req.Fresh && err == nil {
+		err = errors.Join(pairedWaitErr, offerCtx.Err())
+	}
+	return offers, at, err
+}
+
+func (r *Router) offerSnapshot(ctx context.Context, req Request, s snapshot, readRemote func(*Host) remoteOfferReading) ([]Offer, time.Time, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, time.Time{}, err
 	}
-	s := r.latest(false)
+	remoteKey := offerRequestKey{req.Profile, req.Placement, req.Reserve}
+	r.mu.Lock()
+	roster, hostsGen := r.Hosts(), r.hostsGen
+	r.mu.Unlock()
+	committed, sequence := r.beginRemoteOffer(remoteKey, readRemote != nil)
+	paired := pairedOfferSources(roster, req.Placement)
+	if readRemote == nil {
+		if committed.invalidated || !maps.Equal(committed.paired, paired) {
+			return nil, time.Time{}, errOfferProjectionUnavailable
+		}
+		for key := range paired {
+			if !committed.reads[key].accepted {
+				return nil, time.Time{}, errOfferProjectionUnavailable
+			}
+		}
+	}
+	var observed map[surveySourceKey]remoteOfferReading
+	if readRemote != nil {
+		observed = map[surveySourceKey]remoteOfferReading{}
+	}
+	at := s.at
 	profile := req.Profile
 	if profile == "" {
 		profile = ProfileChat
 	}
 	fallback := profileDefaultContext(profile)
 	windowed := fallback > 0
-	hosts := r.Hosts()
+	hosts := slices.DeleteFunc(roster, func(h *Host) bool {
+		if readRemote == nil {
+			return !s.offerable[surveyKey(h)]
+		}
+		return h.UnavailableReasonContext(ctx) != ""
+	})
 	byName := make(map[string]*Host, len(hosts))
 	for _, h := range hosts {
 		byName[h.Name] = h
@@ -139,28 +216,31 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 		if h.remote == nil || !h.Servable() || !admits(req.Placement, h) {
 			continue
 		}
-		// A paired runtime the clock is backing off from counts nothing
-		// until a fresh call or its backoff ends (ROUTE-D12): it is not
-		// dialled once a minute per watched request.
-		if !req.Fresh && r.cadence.backingOff(h, time.Now()) {
+		// A paired runtime inside its failure bound contributes nothing.
+		if readRemote != nil && !req.Fresh && r.cadence.backingOff(h, time.Now()) {
 			answered[h.Name] = true
 			continue
 		}
-		remoteCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		snapshot, err := h.remoteOffer(remoteCtx, wire.OfferRequest{Profile: req.Profile, Placement: wire.PlacementAny, Reserve: req.Reserve, Fresh: req.Fresh})
-		cancel()
-		var refused *wire.ServiceError
-		if errors.As(err, &refused) && refused.Code == wire.ServiceErrorCodeUnknownMethod {
+		key := surveyKey(h)
+		reading := committed.reads[key]
+		if readRemote != nil {
+			reading = readRemote(h)
+			observed[key] = reading
+			if reading.late && !req.Fresh && !reading.withdraw {
+				if prior, ok := r.retainedRemoteOffer(remoteKey, key, hostsGen); ok {
+					reading = prior
+				}
+			}
+		}
+		if reading.fallback {
 			// A remote older than Offer is folded from its listed aliases.
 			continue
 		}
 		answered[h.Name] = true
-		if err != nil || snapshot.Outcome != wire.OfferOutcomeOffered {
-			// A remote that fails Offer otherwise counts nothing, as a
-			// server whose listing fails is left out.
-			continue
+		if !reading.at.IsZero() && (at.IsZero() || reading.at.Before(at)) {
+			at = reading.at
 		}
-		for _, o := range snapshot.Offers {
+		for _, o := range reading.offers {
 			f := fold(o.Family)
 			for _, name := range o.Names {
 				f.names[name] = true
@@ -173,6 +253,7 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 			for _, alias := range o.Unknown {
 				f.unknown = append(f.unknown, h.Name+"/"+alias)
 			}
+			f.countOutput(o.Output)
 			switch source := string(o.ContextSource); source {
 			case ContextEffective, ContextMaximum, ContextDefault:
 				f.count(o.Context, source)
@@ -192,6 +273,7 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 			f := fold(family.Family)
 			f.names[a.Name] = true
 			f.local[h.Name] = true
+			f.countOutput(a.OutputLength)
 			if !windowed {
 				continue
 			}
@@ -207,7 +289,7 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 
 	offers := make([]Offer, 0, len(folds))
 	for family, f := range folds {
-		o := Offer{Family: family, Title: r.familyTitle(family)}
+		o := Offer{Family: family, Title: r.familyTitle(family), Output: f.output}
 		for name := range f.names {
 			o.Names = append(o.Names, name)
 		}
@@ -234,5 +316,167 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 		offers = append(offers, o)
 	}
 	sort.Slice(offers, func(i, j int) bool { return offers[i].Family < offers[j].Family })
-	return offers, s.at, nil
+	if err := ctx.Err(); err != nil {
+		return nil, time.Time{}, err
+	}
+	if readRemote == nil {
+		r.mu.Lock()
+		current, _ := r.beginRemoteOffer(remoteKey, false)
+		moved := r.hostsGen == hostsGen && current.invalidated == committed.invalidated && current.sequence != committed.sequence
+		unchanged := r.hostsGen == hostsGen && current.sequence == committed.sequence && current.invalidated == committed.invalidated
+		r.mu.Unlock()
+		if moved {
+			return nil, time.Time{}, errOfferMoved
+		}
+		if !unchanged {
+			return nil, time.Time{}, errOfferProjectionUnavailable
+		}
+	}
+	if readRemote != nil && (len(paired) != 0 || len(committed.paired) != 0) {
+		r.rememberRemoteOffers(remoteKey, hostsGen, sequence, paired, observed)
+	}
+	return offers, at, nil
+}
+
+type offerRequestKey struct {
+	profile, placement string
+	reserve            int64
+}
+
+// The published replies are exact observations by the paired runtime's
+// admitted transport. They are keyed by both request and host occurrence.
+type remoteOfferReading struct {
+	offers   []wire.Offer
+	at       time.Time
+	fallback bool // foreground compatibility only
+	accepted bool
+	withdraw bool
+	late     bool
+}
+
+var errOfferProjectionUnavailable = errors.New("router: no committed paired offer for this request")
+
+// errOfferMoved is a passive read that a foreground read's commit overtook
+// under the same roster: the projection exists, and reading it again sees
+// the commit.
+var errOfferMoved = fmt.Errorf("%w: a paired read committed during this one", errOfferProjectionUnavailable)
+
+type remoteOfferView struct {
+	sequence    uint64
+	paired      map[surveySourceKey]bool
+	reads       map[surveySourceKey]remoteOfferReading
+	invalidated bool
+}
+
+func (r *Router) beginRemoteOffer(key offerRequestKey, read bool) (remoteOfferView, uint64) {
+	o := &r.observers
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if read {
+		o.remoteRead++
+	}
+	return o.remoteOffers[key], o.remoteRead
+}
+
+// Recheck the roster and projection under the same lock order as publication.
+// An answer withdrawn or evicted while the peer was late is unavailable.
+func (r *Router) retainedRemoteOffer(key offerRequestKey, occurrence surveySourceKey, hostsGen uint64) (remoteOfferReading, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if hostsGen != r.hostsGen {
+		return remoteOfferReading{}, false
+	}
+	view, _ := r.beginRemoteOffer(key, false)
+	reading := view.reads[occurrence]
+	return reading, !view.invalidated && view.paired[occurrence] && reading.accepted
+}
+
+func (r *Router) rememberRemoteOffers(key offerRequestKey, hostsGen, sequence uint64, paired map[surveySourceKey]bool, observed map[surveySourceKey]remoteOfferReading) {
+	r.mu.Lock()
+	if hostsGen != r.hostsGen {
+		r.mu.Unlock()
+		return
+	}
+	o := &r.observers
+	o.mu.Lock()
+	old, exists := o.remoteOffers[key]
+	if len(paired) != 0 {
+		answered := false
+		for _, read := range observed {
+			answered = answered || read.accepted || read.withdraw
+		}
+		if !answered {
+			o.mu.Unlock()
+			r.mu.Unlock()
+			return
+		}
+	}
+	if old.invalidated {
+		old.reads = nil
+	}
+	if old.sequence > sequence {
+		o.mu.Unlock()
+		r.mu.Unlock()
+		return
+	}
+	if !exists && len(o.remoteOffers) >= watch.DefaultWaiters {
+		var oldest offerRequestKey
+		var first uint64
+		for request, view := range o.remoteOffers {
+			if first == 0 || view.sequence < first {
+				oldest, first = request, view.sequence
+			}
+		}
+		delete(o.remoteOffers, oldest)
+	}
+	changed := old.invalidated || !maps.Equal(old.paired, paired)
+	reads := map[surveySourceKey]remoteOfferReading{}
+	for occurrence := range paired {
+		read := observed[occurrence]
+		switch {
+		case read.accepted:
+			reads[occurrence] = read
+			changed = true
+		case read.withdraw:
+			changed = changed || old.reads[occurrence].accepted
+		case old.reads[occurrence].accepted:
+			reads[occurrence] = old.reads[occurrence]
+		}
+	}
+	if o.remoteOffers == nil {
+		o.remoteOffers = map[offerRequestKey]remoteOfferView{}
+	}
+	o.remoteOffers[key] = remoteOfferView{sequence: sequence, paired: paired, reads: reads}
+	if changed {
+		o.renewLocked()
+	}
+	o.mu.Unlock()
+	r.mu.Unlock()
+}
+
+func pairedOfferSources(roster []*Host, placement string) map[surveySourceKey]bool {
+	paired := map[surveySourceKey]bool{}
+	for _, h := range roster {
+		if h != nil && h.remote != nil && h.Servable() && admits(placement, h) {
+			paired[surveyKey(h)] = true
+		}
+	}
+	return paired
+}
+
+// SetHosts calls this before releasing the roster fence. Keep the invalidation
+// until a foreground read commits, including if the old pairing comes back.
+func (r *Router) invalidatePairedOffers(prior, hosts []*Host) {
+	o := &r.observers
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if !maps.Equal(pairedOfferSources(prior, PlacementAny), pairedOfferSources(hosts, PlacementAny)) {
+		o.pairingEpoch++
+	}
+	for key, view := range o.remoteOffers {
+		if !view.invalidated && !maps.Equal(view.paired, pairedOfferSources(hosts, key.placement)) {
+			view.invalidated, view.reads = true, nil
+			o.remoteOffers[key] = view
+		}
+	}
 }

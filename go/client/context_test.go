@@ -16,7 +16,7 @@ import (
 )
 
 func TestContextMethodsRefuseExpiredWait(t *testing.T) {
-	c := New("invalid endpoint must not be opened")
+	c := NewWithTransport(listen.FrameClient{Endpoint: "invalid endpoint must not be opened"})
 	for _, expired := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
 		want := error(context.Canceled)
@@ -63,6 +63,9 @@ func (contextProvider) Offer(wire.OfferRequest) (wire.OfferSnapshot, error) {
 }
 func (contextProvider) ObserveOffer(wire.OfferRequest, string, int64) (wire.OfferObservation, error) {
 	return wire.OfferObservation{Outcome: wire.OfferOutcomeOffered}, nil
+}
+func (contextProvider) ObserveHosts(string, int64) (wire.HostsObservation, error) {
+	return wire.HostsObservation{Outcome: wire.HostsObservationOutcomeUnavailable}, nil
 }
 func TestContextCancellationDuringCallAndDefaultReuse(t *testing.T) {
 	dir, err := os.MkdirTemp("", "oa-ctx-")
@@ -117,7 +120,7 @@ func TestContextCancellationDuringCallAndDefaultReuse(t *testing.T) {
 		}
 		served <- nil
 	}()
-	c := New(endpoint)
+	c := NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan error, 1)

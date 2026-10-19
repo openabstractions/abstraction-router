@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/openabstractions/abstraction-identity/listen"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,7 +66,7 @@ func TestObserveOfferOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	c := client.New(endpoint)
+	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	request := client.OfferRequest{Placement: client.PlacementHosted, Reserve: 4096}
 	first, err := c.ObserveOffer(request, "", 0)
 	if err != nil || first.Outcome != wire.OfferOutcomeOffered || first.Cursor == "" || len(first.Offers) != 1 {
@@ -133,13 +135,25 @@ func TestRouteAloneIsRefusedObserveOffer(t *testing.T) {
 		}
 		return errors.New("not granted")
 	}
-	r := router.New()
+	var reads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprint(w, `{"models":[]}`)
+	}))
+	defer upstream.Close()
+	r := router.New(router.Ollama(upstream.URL))
 	remote := Remote(context.Background(), r, remoteCaller(t, "route only"), func(_ context.Context, _ RemoteCaller, action, resource string) error {
 		return routeOnly(action, resource)
 	})
 	got, err := remote.ObserveOffer(wire.OfferRequest{Placement: wire.PlacementAny}, "", 0)
 	if err != nil || got.Outcome != wire.OfferOutcomeNotPermitted || got.Cursor != "" || len(got.Offers) != 0 {
 		t.Fatalf("remote ObserveOffer with route alone: %+v %v", got, err)
+	}
+	if _, err := remote.Models(false); err == nil {
+		t.Fatal("route alone permitted a models read")
+	}
+	if reads.Load() != 0 {
+		t.Fatal("a refused request read the untouched upstream")
 	}
 }
 
@@ -148,7 +162,7 @@ func TestRouteAloneIsRefusedObserveOffer(t *testing.T) {
 func TestEveryServedOperationNamesItsRight(t *testing.T) {
 	for op, want := range map[string]string{
 		router.OpModels: ActionInventory, router.OpResidency: ActionInventory, router.OpOffer: ActionInventory,
-		router.OpObserveOffer: ActionInventory, router.OpModalities: ActionInventory, router.OpRoute: ActionRoute,
+		router.OpObserveOffer: ActionInventory, router.OpObserveHosts: ActionInventory, router.OpModalities: ActionInventory, router.OpRoute: ActionRoute,
 	} {
 		if action, _, known := opRight(op); !known || action != want {
 			t.Errorf("%s decides %q (known %v), want %q", op, action, known, want)

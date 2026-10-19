@@ -32,7 +32,7 @@ func TestSurveyProjectsOnlyLocalEngineProofFailure(t *testing.T) {
 			host := LMStudio("http://127.0.0.1:1")
 			host.Wire = c.wire
 			host.installed = func(context.Context, *Host) ([]string, error) { return nil, c.err }
-			state := New(host).readHost(t.Context(), host).state
+			state := New(host).readHost(t.Context(), host, nil).state
 			if state.Up || state.AvailabilityCause != c.cause || (state.Why == "engine:unverified:lmstudio") != c.unverified {
 				t.Fatalf("failed listing cause: %+v", state)
 			}

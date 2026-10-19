@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,7 +63,7 @@ func TestHostedCallerListingUsesRecheckedPeerOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 	for range 2 {
-		view, err := client.New(endpoint).Hosts(true)
+		view, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Hosts(true)
 		if err != nil || len(view.Hosts) != 2 {
 			t.Fatal(view, err)
 		}
@@ -139,7 +140,7 @@ func TestHostedHostOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	c := client.New(endpoint)
+	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
 	hosts, err := c.Hosts(true)
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +154,9 @@ func TestHostedHostOverIPC(t *testing.T) {
 	}
 	if len(models.Models) != 1 || len(models.Models[0].Names) != 1 || !models.Models[0].Names[0].Hosted {
 		t.Fatalf("models snapshot: %+v", models.Models)
+	}
+	if got := models.Models[0].Names[0].Profiles; !slices.Equal(got, hosts.Hosts[0].Profiles) {
+		t.Fatalf("ID-only hosted alias profiles: %v, want %v", got, hosts.Hosts[0].Profiles)
 	}
 	pick, err := c.Pick(client.PickRequest{Model: "anthropic/claude-sonnet-5", Allowed: &client.HostAllowance{Hosts: []string{"openrouter"}}})
 	if err != nil {

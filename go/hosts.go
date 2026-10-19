@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -56,6 +57,12 @@ type Host struct {
 	// provider registration, keyed by profile and extension key. An absent key
 	// means unsupported. It is set when a selected declaration becomes a host.
 	SupportedExtensions map[string]map[string]bool
+	// ImageSizes are the WIDTHxHEIGHT sizes an OpenAI-wire image host
+	// accepts, as its declaration states them. Nil is the OpenAI Images API's
+	// own list (OpenAIImageSizes). AnyImageSize declares a server that takes
+	// any size within the INF-SD2 bound, as sd-server does.
+	ImageSizes   []string
+	AnyImageSize bool
 	// Preloads is true for a declared native provider that serves
 	// abstraction.inference/preload@1: it evaluates a chat request's prefix
 	// ahead of the request. The registration that makes the host sets it from
@@ -69,6 +76,14 @@ type Host struct {
 	// with that reason, and no route goes to it, so another host serving
 	// the family takes the request.
 	Unavailable func() string
+	// CurrentUnavailable checks this host's current eligibility under the
+	// calling survey, Pick or Offer's context.
+	CurrentUnavailable func(context.Context) string
+	// OutputLimits are the output token limits the host's engine package
+	// states in its profile key output, by model name. The registration
+	// that makes the host sets them before the host is shared; a limit the
+	// host's own model listing states outranks them.
+	OutputLimits map[string]int64
 	// windowAtLoad is true for a server that fixes its request window when a
 	// model loads (Lemonade's ctx_size, Ollama's num_ctx). Its model maximum
 	// is no substitute for that window: an alias without a valid effective
@@ -87,7 +102,10 @@ type Host struct {
 	surveyReady func() bool
 	installed   func(context.Context, *Host) ([]string, error)
 	resident    func(context.Context, *Host) ([]string, error)
-	listing     func(ctx context.Context, h *Host, headers map[string]string) ([]string, error)
+	// residentDetail, when set, is read in resident's place and also
+	// details each resident model as its host reports it (ResidentModel).
+	residentDetail func(context.Context, *Host) ([]string, []ResidentModel, error)
+	listing        func(ctx context.Context, h *Host, headers map[string]string) ([]string, error)
 	// modelProfiles reads the profiles of installed models from the host's own
 	// metadata; nil when the host reports none.
 	modelProfiles func(ctx context.Context, h *Host, names []string) map[string][]string
@@ -116,12 +134,40 @@ type hostModelMetadata struct {
 type modelContext struct {
 	maximum   int64
 	effective int64
+	// output is the output token limit the host's listing states, zero when
+	// it states none.
+	output int64
 }
 
 func (h *Host) Servable() bool { return h.Chat != "" }
 
+// OpenAIImageSizes are the sizes the OpenAI Images API accepts.
+var OpenAIImageSizes = []string{"256x256", "512x512", "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792"}
+
+// AcceptsImageSize is whether the host's declaration admits size, a
+// WIDTHxHEIGHT; "auto" is always admitted.
+func (h *Host) AcceptsImageSize(size string) bool {
+	if size == "auto" || h.AnyImageSize {
+		return true
+	}
+	sizes := h.ImageSizes
+	if sizes == nil {
+		sizes = OpenAIImageSizes
+	}
+	return slices.Contains(sizes, size)
+}
+
 // UnavailableReason is the host's Unavailable reason word, or "".
 func (h *Host) UnavailableReason() string {
+	return h.UnavailableReasonContext(context.Background())
+}
+
+func (h *Host) UnavailableReasonContext(ctx context.Context) string {
+	if h != nil && h.CurrentUnavailable != nil {
+		if reason := h.CurrentUnavailable(ctx); reason != "" {
+			return reason
+		}
+	}
 	if h == nil || h.Unavailable == nil {
 		return ""
 	}
@@ -235,14 +281,13 @@ func localReadClient(ctx context.Context) *http.Client {
 	return client
 }
 
-func fetch(url string, into any) error { return fetchContext(context.Background(), url, into) }
-
-func fetchContext(ctx context.Context, url string, into any) error {
+func fetchContext(ctx context.Context, url string, into any) (readErr error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return failedListing(AvailabilityConfiguration, err)
 	}
 	resp, err := localReadClient(ctx).Do(req)
+	defer func() { noteSurveySourceRead(ctx, readErr == nil) }()
 	if err != nil {
 		return failedListing(causeOf(err), err)
 	}
@@ -445,7 +490,7 @@ func validEffective(effective, maximum int64) int64 {
 }
 
 func Lemonade(base string) *Host {
-	return &Host{Name: "lemonade", Base: base, Chat: "/api/v1/chat/completions", windowAtLoad: true,
+	return &Host{Name: "lemonade", Base: base, Chat: "/api/v1/chat/completions", windowAtLoad: true, AnyImageSize: true,
 		installed: func(ctx context.Context, h *Host) ([]string, error) {
 			d, err := lemonadeList(ctx, h)
 			if err != nil {
@@ -583,6 +628,38 @@ func LMStudio(base string) *Host {
 		}}
 }
 
+// ollamaPinned is how far ahead an Ollama expiry reads as a model kept
+// loaded with no time limit: keep_alive -1 reports an expiry centuries away.
+const ollamaPinned = 100 * 365 * 24 * time.Hour
+
+// ollamaResidents reads Ollama's /api/ps: each loaded model's name, its
+// size in memory and its expires_at, when Ollama unloads it if nothing uses
+// it. Ollama reports no card and no last use; a pinned model has no unload
+// time.
+func ollamaResidents(ctx context.Context, h *Host) ([]string, []ResidentModel, error) {
+	var d struct {
+		Models []struct {
+			Name      string    `json:"name"`
+			Size      int64     `json:"size"`
+			ExpiresAt time.Time `json:"expires_at"`
+		} `json:"models"`
+	}
+	if err := fetchContext(ctx, h.Base+"/api/ps", &d); err != nil {
+		return nil, nil, err
+	}
+	var names []string
+	var models []ResidentModel
+	for _, m := range d.Models {
+		names = append(names, m.Name)
+		model := ResidentModel{Model: m.Name, Bytes: max(m.Size, 0)}
+		if !m.ExpiresAt.IsZero() && time.Until(m.ExpiresAt) < ollamaPinned {
+			model.UnloadAt = m.ExpiresAt
+		}
+		models = append(models, model)
+	}
+	return names, models, nil
+}
+
 func Ollama(base string) *Host {
 	names := func(ctx context.Context, url string) ([]string, error) {
 		var d struct {
@@ -600,9 +677,10 @@ func Ollama(base string) *Host {
 		return out, nil
 	}
 	return &Host{Name: "ollama", Base: base, Chat: "/v1/chat/completions", windowAtLoad: true,
-		installed:     func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/tags") },
-		resident:      func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/ps") },
-		modelMetadata: ollamaModelMetadata,
+		installed:      func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/tags") },
+		resident:       func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/ps") },
+		residentDetail: ollamaResidents,
+		modelMetadata:  ollamaModelMetadata,
 		// A generate request without a prompt loads the model with the
 		// options a chat completions request gets, and answers once loaded.
 		load: func(ctx context.Context, h *Host, name string) error {
