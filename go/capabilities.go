@@ -63,16 +63,15 @@ const (
 
 var reasoningEfforts = []string{"none", "low", "medium", "high"}
 
-// Support is the ReasoningSupport a control advertises: every effort it
-// takes, approximated ones included, whether it takes a budget, and its
-// default effort.
+// Support is the ReasoningSupport a control advertises: every level the host
+// keeps as its own word, whether it takes a budget, and its default effort.
 func (c ReasoningControl) Support() *ReasoningSupport {
 	s := &ReasoningSupport{Efforts: []ReasoningEffort{}}
 	for _, effort := range reasoningEfforts {
 		take := false
 		switch c.Kind {
 		case ReasoningEffortField:
-			take = c.Values[effort] != ""
+			take = c.Values[effort] == effort
 		case ReasoningThinkingBudget:
 			take = effort == "none" || c.Budgets[effort] > 0
 		case ReasoningLlamaCpp:

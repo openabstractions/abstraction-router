@@ -251,6 +251,11 @@ func (r *Router) startHostSurvey(ctx context.Context, h *Host, flight *surveyFli
 	key := r.hostReadKey(h, flight.scope)
 	if work := r.hostReads[key]; work != nil {
 		if work.hostsGen != flight.hostsGen || work.ctx.Err() != nil {
+			// A route can join the next generation once the older
+			// owner releases this source. Its result stays private.
+			if work.hostsGen != flight.hostsGen {
+				flight.priorRead = work.done
+			}
 			return nil, false
 		}
 		return work, false

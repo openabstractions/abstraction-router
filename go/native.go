@@ -142,7 +142,7 @@ func NewNative(name, endpoint string, expected listen.ServerExpectation, models,
 	if slices.Contains(models, "") {
 		return nil, errors.New("router: native host needs an explicit model allowlist")
 	}
-	transport := listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: nativeFrameBytes, Sessions: true}
+	transport := listen.FrameClient{Endpoint: endpoint, Server: &expected, Sessions: true}.WithDefaults(0, nativeFrameBytes)
 	h := &Host{Name: name, Base: endpoint, Chat: "abstraction.inference/chat@1", Wire: WireNative,
 		Profiles: slices.Clone(profiles), native: &nativeLink{transport: transport}}
 	for _, option := range options {

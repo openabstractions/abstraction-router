@@ -857,7 +857,8 @@ type surveyFlight struct {
 	started, readDeadline time.Time
 	demand                bool
 	remote                bool
-	readIncomplete        bool // set by the survey before closing done
+	readIncomplete        bool            // set by the survey before closing done
+	priorRead             <-chan struct{} // a displaced generation still owns this source
 	priorHolders          []Holder
 	priorHoldersWhy       string
 	explicit              int // current external callers, guarded by Router.mu
@@ -1059,15 +1060,41 @@ func (r *Router) latest(ctx context.Context, fresh bool, model string) (snapshot
 	if ctx.Value(committedReadKey{}) == r {
 		return r.committedSnapshot(), nil
 	}
-	if fresh {
-		err := r.freshSurvey(ctx)
-		return r.committedSnapshot(), errors.Join(err, ctx.Err())
+	if !fresh {
+		ctx = context.WithValue(ctx, demandSurveyKey{}, r)
 	}
-	_, _ = r.joinSurveyRead(context.WithValue(ctx, demandSurveyKey{}, r), false, model)
-	if err := ctx.Err(); err != nil {
-		return snapshot{}, err
+	for {
+		flight, err := r.joinSurveyRead(ctx, fresh, model)
+		if ctx.Err() != nil {
+			return snapshot{}, ctx.Err()
+		}
+		r.mu.Lock()
+		s, generation := r.snap, r.hostsGen
+		r.mu.Unlock()
+		// SetHosts invalidates the survey it overtook. Its completion
+		// cannot establish that the current roster lacks the asked model.
+		if model != "" && flight != nil {
+			if flight.hostsGen != generation {
+				continue
+			}
+			select {
+			case <-flight.done:
+				if flight.priorRead != nil && !s.listsRequestedModel(model) {
+					select {
+					case <-ctx.Done():
+						return snapshot{}, ctx.Err()
+					case <-flight.priorRead:
+						continue
+					}
+				}
+			default: // The caller left before the shared survey settled.
+			}
+		}
+		if fresh {
+			return s, err
+		}
+		return s, nil
 	}
-	return r.committedSnapshot(), nil
 }
 
 func (r *Router) committedSnapshot() snapshot {

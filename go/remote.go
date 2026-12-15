@@ -104,12 +104,13 @@ func NewRemoteWithDialer(name, address, credential string, dialer remote.Dialer)
 	if dialer.Timeout == 0 {
 		dialer.Timeout = 30 * time.Second
 	}
-	if dialer.MaxFrame == 0 {
-		dialer.MaxFrame = remoteFrameBytes
-	}
+	defaultReply := dialer.MaxFrame == 0
 	transport, err := dialer.Client(address)
 	if err != nil {
 		return nil, err
+	}
+	if defaultReply {
+		transport = transport.WithDefaults(dialer.Timeout, remoteFrameBytes)
 	}
 	h := remoteHost(name, address, credential, func(ctx context.Context) remoteRouter {
 		return wire.NewRouterClient(transport.WithContext(ctx))
