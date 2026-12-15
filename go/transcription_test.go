@@ -11,7 +11,6 @@ func TestTranscriptionURLRequiresDeclaredProfileAndMapsWire(t *testing.T) {
 		{"lemonade", Lemonade("http://127.0.0.1:8000"), "http://127.0.0.1:8000/api/v1/audio/transcriptions"},
 		{"openai", NewHosted("openai", "https://api.openai.com/v1", WireOpenAICompatible, "openai"), "https://api.openai.com/v1/audio/transcriptions"},
 		{"deepgram", NewHosted("deepgram", "https://api.deepgram.com", WireDeepgramPrerecorded, "deepgram"), "https://api.deepgram.com/v1/listen"},
-		{"whispercpp", WhisperCPP("http://127.0.0.1:8080"), "http://127.0.0.1:8080/inference"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -20,6 +19,13 @@ func TestTranscriptionURLRequiresDeclaredProfileAndMapsWire(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("whispercpp", func(t *testing.T) {
+		useCoreHostKinds(t)
+		if got := WhisperCPP("http://127.0.0.1:8080").TranscriptionURL(); got != "http://127.0.0.1:8080/inference" {
+			t.Fatalf("TranscriptionURL() = %q, want %q", got, "http://127.0.0.1:8080/inference")
+		}
+	})
 
 	for _, h := range []*Host{LMStudio("http://127.0.0.1:1234"), Ollama("http://127.0.0.1:11434")} {
 		h.Profiles = []string{ProfileChat, ProfileEmbed}
