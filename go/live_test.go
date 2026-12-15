@@ -48,15 +48,9 @@ func TestLive(t *testing.T) {
 	t.Log("STATE: " + powerState())
 
 	r := New(liveHosts(t)...)
-	endpoint := routerFixtureEndpoint(t, "live")
-	s, err := Start(endpoint, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	r.Survey()
 
-	c := &Client{Endpoint: endpoint}
+	c := &Client{r: r}
 	models, err := c.Ask(Request{Op: OpModels})
 	if err != nil {
 		t.Fatal(err)
@@ -135,9 +129,6 @@ func TestLive(t *testing.T) {
 		}
 	}
 
-	if l, err := Window("127.0.0.1:0", r); err == nil || l != nil {
-		t.Fatal("retired window opened", l, err)
-	}
 }
 
 func latency(t *testing.T, c *Client, req Request) (lo, mid, hi time.Duration) {

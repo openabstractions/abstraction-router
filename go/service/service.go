@@ -157,16 +157,16 @@ func (h *Host) Serve(ctx context.Context) error {
 			defer h.workers.Done()
 			defer release()
 			defer conn.Close()
-			// The call lives long enough for an ObserveOffer wait; every other
-			// operation keeps its ordinary ten seconds (requestCtx).
-			callCtx, cancelCall := context.WithTimeout(h.ctx, router.MaxOfferWait+observeCallBudget)
+			// The call runs until its caller's deadline, its close or
+			// shutdown (IPC-D6); ObserveOffer bounds its own wait.
+			callCtx, cancelCall := context.WithCancel(h.ctx)
 			defer cancelCall()
 			call, err := listen.ReceiveFramed(callCtx, conn, router.Bound, 1<<20)
 			if call != nil {
 				defer call.Close()
 			}
 			if err == nil {
-				requestCtx, cancel := context.WithTimeout(callCtx, observeCallBudget)
+				requestCtx, cancel := wire.CallContext(call.WaitContext(), call.Frame)
 				defer cancel()
 				answer := &receiver{provider: h.router, call: call, policy: policy, hostListing: h.hostListing, residents: residents, ctx: requestCtx, serve: callCtx}
 				dispatch := &wire.RouterDispatcher{Handler: answer.views()}
@@ -195,8 +195,8 @@ type receiver struct {
 	// residents marks the rows residents@1 Unload can free (unloadable).
 	residents Residents
 	ctx       context.Context
-	// serve outlives one call's ordinary deadline: ObserveOffer waits from
-	// it for up to its wait plus observeCallBudget.
+	// serve is the call's context without the per-request one: ObserveOffer
+	// waits from it for up to its wait plus observeCallBudget.
 	serve context.Context
 }
 

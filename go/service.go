@@ -2,158 +2,17 @@ package router
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
-	"net"
 	"time"
 
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	"github.com/openabstractions/abstraction-identity/remote"
-	"github.com/openabstractions/abstraction-rights/go/authorization/gate"
-	"github.com/openabstractions/abstraction-router/go/internal/admission"
 )
 
-const maxFrame = 64 << 10
-
-type Service struct {
-	Endpoint string
-	r        *Router
-	l        listen.Listener
-	policy   gate.Gate
-	ctx      context.Context
-	cancel   context.CancelFunc
-}
-
-// Start refuses to run at all on a machine that cannot enforce the identity this
-// service's answers are attributed to. A router that cannot say who asked keeps
-// an audit of nobody.
-func Start(endpoint string, r *Router) (*Service, error) {
-	return start(endpoint, r, gate.Local)
-}
-
-func start(endpoint string, r *Router, local func(string) (gate.Gate, error)) (*Service, error) {
-	policy, err := local(admission.Namespace)
-	if err != nil {
-		return nil, fmt.Errorf("router: local policy unavailable: %w", err)
-	}
-	policy, err = gate.For(admission.Namespace, policy)
-	if err != nil {
-		return nil, fmt.Errorf("router: local policy unavailable: %w", err)
-	}
-	if err := startGuard(endpoint); err != nil {
-		return nil, err
-	}
-	l, err := listen.Listen(endpoint)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Service{Endpoint: endpoint, r: r, l: listen.Sessions(l, listen.SessionOptions{}), policy: policy, ctx: ctx, cancel: cancel}
-	go s.loop()
-	return s, nil
-}
-
-func (s *Service) Close() error {
-	s.cancel()
-	return s.l.Close()
-}
-
-func (s *Service) loop() {
-	for {
-		c, err := s.l.Accept()
-		if errors.Is(err, net.ErrClosed) {
-			return
-		}
-		if err != nil {
-			slog.Warn("accept", "err", err)
-			continue
-		}
-		go s.serve(c)
-	}
-}
-
-func (s *Service) serve(c listen.Conn) {
-	call, err := listen.Receive(c, Bound, maxFrame)
-	defer call.Close()
-	if err != nil {
-		if !errors.Is(err, listen.ErrNoFrame) {
-			reply(call, Response{Code: CodeCallerRefused, Caller: call.Caller, Error: "caller identity could not be received"})
-		}
-		return
-	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = call.Close() })
-	defer stop()
-	go func() {
-		select {
-		case <-call.Gone():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	reply(call, s.answer(ctx, call, call.Frame, call.Caller))
-}
-
-// legacyCall is supplied only by Receive after Bound admission. The interface
-// keeps inert receiving controls separate from native connection fixtures.
-type legacyCall interface {
-	Peer() (*identity.Peer, error)
-}
-
-func (s *Service) answer(ctx context.Context, call legacyCall, frame []byte, seen listen.Seen) Response {
-	refuse := func(code, message string) Response { return Response{Code: code, Error: message, Caller: seen} }
-	if call == nil {
-		return refuse(CodeCallerRefused, "caller is not bound")
-	}
-	peer, err := call.Peer()
-	if err != nil || peer == nil {
-		return refuse(CodeCallerRefused, "caller identity could not be rechecked")
-	}
-	var req Request
-	if err := json.Unmarshal(frame, &req); err != nil {
-		return refuse(CodeInvalidRequest, "not a request: "+err.Error())
-	}
-	action, resource := admission.ActionInventory, admission.ResourceInventory
-	switch req.Op {
-	case OpModels, OpResidency, OpOffer:
-	case OpRoute:
-		action, resource = admission.ActionRoute, admission.ResourceRoutes
-	default:
-		return refuse(CodeUnknownOperation, unknownOperation(req.Op))
-	}
-	if err := s.policy.Check(ctx, peer, action, resource); err != nil {
-		if errors.Is(err, gate.ErrUnavailable) {
-			return refuse(CodeUnavailable, "rights:unavailable")
-		}
-		return refuse(admission.CodeForbidden, admission.ForbiddenMessage(err))
-	}
-	// A decision can wait. Recheck the retained binding and context again before
-	// any fresh survey, provider call or audit effect, without trusting Seen.
-	if peer, err = call.Peer(); err != nil || peer == nil {
-		return refuse(CodeCallerRefused, "caller binding no longer valid")
-	}
-	if err := ctx.Err(); err != nil {
-		return refuse(CodeUnavailable, "rights:unavailable")
-	}
-	return s.r.AnswerPeerContext(ctx, req, seen, peer)
-}
-
-func unknownOperation(op string) string {
-	return fmt.Sprintf("unknown op %q; this service answers %q, %q, %q and %q and nothing else", op, OpModels, OpResidency, OpRoute, OpOffer)
-}
-
-func reply(w io.Writer, r Response) {
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return
-	}
-	w.Write(append(raw, '\n'))
-}
+// Unidentified is the attribution of a caller no binding names.
+var Unidentified = listen.Seen{Why: "a caller no binding names"}
 
 // Answer is the context-free post-admission seam. Transport entry points must
 // bind their caller and obtain their receiving policy decision before calling.
@@ -288,13 +147,8 @@ func (r *Router) answerContext(ctx context.Context, req Request, caller listen.S
 	return took(time.Now())
 }
 
-// startGuard refuses an endpoint whose transport can never bind a caller;
-// an xpc: endpoint passes on macOS, where a socket refuses.
-func startGuard(endpoint string) error {
-	if err := listen.CanEver(endpoint, Bound); err != nil {
-		return fmt.Errorf("this machine cannot bind a caller to a connection: %w", err)
-	}
-	return nil
+func unknownOperation(op string) string {
+	return fmt.Sprintf("unknown op %q; this service answers %q, %q, %q and %q and nothing else", op, OpModels, OpResidency, OpRoute, OpOffer)
 }
 
 // askedBy is the routing decisions a caller may read: every one for a caller

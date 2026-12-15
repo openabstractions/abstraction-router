@@ -284,9 +284,9 @@ audit entries likewise contain diagnostic caller descriptions.
 
 ## Status
 
-The legacy JSON-over-socket protocol (`routerd` and the `router` CLI) is
-retired; the installed runtime does not run it, and [HISTORY.md](HISTORY.md)
-carries its account.
+The runtime's router service and `openabstractions serve router-v1` answer
+router requests. The old line protocol (`serve router`, `routerd` and the
+`router` command) is removed; [HISTORY.md](HISTORY.md) carries its account.
 
 <!-- BEGIN GENERATED PERMISSION DEFINITIONS -->
 

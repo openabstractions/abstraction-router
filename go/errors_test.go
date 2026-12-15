@@ -1,74 +1,11 @@
 package router
 
 import (
-	"bufio"
 
 	"encoding/json"
-	"errors"
-	"fmt"
 	"github.com/openabstractions/abstraction-identity/listen"
-	"os"
-	"path/filepath"
-	"runtime"
 	"testing"
-	"time"
 )
-
-func TestClientRefusalCompatibility(t *testing.T) {
-	for _, tc := range []struct{ name, frame, code, message string }{
-		{"legacy", `{"error":"old server refusal"}`, "", "old server refusal"},
-		{"unknown", `{"code":"future_code","error":"new refusal"}`, "future_code", "new refusal"},
-		{"code_only", `{"code":"future_code"}`, "future_code", ""},
-		{"known", `{"code":"` + CodeUnknownOperation + `","error":"human reason"}`, CodeUnknownOperation, "human reason"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Test names can exceed Darwin's Unix socket path limit.
-			dir, err := os.MkdirTemp("", "oa-rt-")
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { os.RemoveAll(dir) })
-			at := filepath.Join(dir, "s")
-			if runtime.GOOS == "windows" {
-				at = listen.Endpoint(fmt.Sprintf("router-codes-%d-%d", os.Getpid(), time.Now().UnixNano()))
-			}
-			listener, err := listen.Listen(at)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer listener.Close()
-			done := make(chan error, 1)
-			go func() {
-				c, err := listener.Accept()
-				if err != nil {
-					done <- err
-					return
-				}
-				defer c.Close()
-				if _, err := bufio.NewReader(c).ReadString('\n'); err != nil {
-					done <- err
-					return
-				}
-				_, err = fmt.Fprintln(c, tc.frame)
-				done <- err
-			}()
-			_, err = (&Client{Endpoint: at}).Ask(Request{})
-			var remote *RemoteError
-			if !errors.As(err, &remote) {
-				t.Fatalf("not a remote refusal: %v", err)
-			}
-			if remote.Code != tc.code || remote.Message != tc.message {
-				t.Fatalf("lost refusal: %+v", remote)
-			}
-			if err.Error() == "" {
-				t.Fatal("empty refusal text")
-			}
-			if serverErr := <-done; serverErr != nil {
-				t.Fatal(serverErr)
-			}
-		})
-	}
-}
 
 func TestRefusalWireCompatibility(t *testing.T) {
 	raw, err := json.Marshal(Response{Code: CodeUnknownOperation, Error: "unchanged"})

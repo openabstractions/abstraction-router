@@ -1,15 +1,11 @@
 package router
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	modelid "github.com/openabstractions/abstraction-model/identity"
 )
@@ -104,64 +100,6 @@ func TestDoubledIsNamedWhileItHappens(t *testing.T) {
 	}
 }
 
-type unbindable struct {
-	*strings.Reader
-	out                              strings.Builder
-	binds, readsAfterRefusal, closes int
-}
-
-func (u *unbindable) Read(p []byte) (int, error) {
-	if u.binds != 0 {
-		u.readsAfterRefusal++
-	}
-	return u.Reader.Read(p)
-}
-func (u *unbindable) Write(p []byte) (int, error) { return u.out.Write(p) }
-func (u *unbindable) Close() error                { u.closes++; return nil }
-func (u *unbindable) Bind() (*identity.Binding, error) {
-	u.binds++
-	return nil, identity.ErrNoBinding
-}
-
-func TestACallerTheKernelCannotIdentifyIsRefusedBeforeTheFrameIsRead(t *testing.T) {
-	for _, body := range []string{
-		`{"op":"route","model":"inert"} and this is not JSON`,
-		`{"op":"route","model":"inert","fresh":true}`,
-	} {
-		t.Run(body, func(t *testing.T) {
-			// Legacy Windows binding needs an opaque transport read first. The
-			// failed binding must expose no request frame to the service.
-			probe := &unbindable{Reader: strings.NewReader(body + "\n")}
-			call, err := listen.Receive(probe, Bound, maxFrame)
-			if !errors.Is(err, identity.ErrNoBinding) || call.Caller.Bound || len(call.Frame) != 0 {
-				t.Fatalf("refused receive exposed a request: %+v %v", call, err)
-			}
-			call.Close()
-			if probe.binds != 1 || probe.readsAfterRefusal != 0 || probe.closes != 1 {
-				t.Fatal("refused receive lifetime changed")
-			}
-
-			surveys := 0
-			r := New(&Host{Name: "inert", listing: func(context.Context, *Host, map[string]string) ([]string, error) {
-				surveys++
-				return nil, nil
-			}})
-			c := &unbindable{Reader: strings.NewReader(body + "\n")}
-			(&Service{r: r}).serve(c)
-			var out Response
-			if err := json.Unmarshal([]byte(c.out.String()), &out); err != nil {
-				t.Fatal(err)
-			}
-			if out.Code != CodeCallerRefused || out.Caller.Bound || out.Decision != nil {
-				t.Fatalf("unidentified caller: %+v", out)
-			}
-			if surveys != 0 || len(r.Asked()) != 0 || c.binds != 1 || c.readsAfterRefusal != 0 || c.closes != 1 {
-				t.Fatalf("refusal reached routing or continued reading: surveys=%d asked=%d connection=%+v", surveys, len(r.Asked()), c)
-			}
-		})
-	}
-}
-
 func TestTheWindowObservesAndCannotDecide(t *testing.T) {
 	r := machine(t)
 	if out := r.Answer(Request{Op: OpModels}, Unidentified); out.Error != "" || len(out.Models) == 0 {
@@ -199,10 +137,5 @@ func TestADownHostIsNamedNotHidden(t *testing.T) {
 	hosts, _, _, _, _ := r.Residency(false)
 	if len(hosts) != 1 || hosts[0].Up || hosts[0].Why == "" {
 		t.Fatalf("an unreachable host did not say so: %+v", hosts)
-	}
-	if _, err := (&Client{Endpoint: "no-such-endpoint"}).Ask(Request{Op: OpModels}); err == nil {
-		t.Fatal("a client reached a service that is not there")
-	} else if !strings.Contains(err.Error(), "no service at") {
-		t.Fatalf("got %q", err)
 	}
 }

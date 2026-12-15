@@ -75,13 +75,9 @@ is read as a request.
 Reading what exists is not the same permission as deciding where a request
 goes.
 
-The standalone `--window` view is deprecated. This service admits callers only at
-Identity `listen.Program`, and no platform binds a loopback TCP caller at that
-proof (Windows and Linux bind Process at `bound`; macOS has no binding).
-`Window` opens no listener and returns an error; `serve router --window` fails
-at startup before opening its endpoint. `Answer` and `AnswerContext` are
-post-admission seams for receiving owners that have bound and authorized their
-caller.
+This service admits callers only at Identity `listen.Program`. `Answer` and
+`AnswerContext` are post-admission seams for receiving owners that have bound
+and authorized their caller.
 
 ### Deciding a server
 
@@ -578,9 +574,12 @@ can free.
   the first-use question, "<App> wants to free the memory models use on
   this computer" or "<App> wants to load models on this computer", and its
   answer persists. Load, and Unload within the keep switch of RES-L3, are
-  standing acts. Unload past the keep switch is the person's alone: the
-  Panel window acts directly, and every other caller is held for one
-  question. The book's request names the caller's program, and its reason
+  standing acts. Unload past the keep switch is the person's alone, through
+  the runtime's operatorRoute: an elevated caller acts at once, and every
+  other caller, the Panel window included, is held for one question whose
+  Allow unloads once and writes no rule. Not now, an expired question and
+  no presenter watching read `kept`. The person is the elevated route or
+  an Allow. The book's request names the caller's program, and its reason
   is `unload:person <program>` for the person and `unload:app <program>`
   for every other caller (resource `yield_causes`). One open unload per
   model; a later one joins it, and the person's raises an app's open
@@ -724,10 +723,8 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
 - All-platform validation is not established.
 - `residents@1` (2026-12-22): Unload frees OA's model host's models.
   Load answers `unsupported`; stock servers' unload and paired computers'
-  hosts (ROUTE-R3) are not built. Until operatorRoute is on this base,
-  Unload past the keep switch is the Panel window's alone, and another
-  caller reads `forbidden` with "Use the OpenAbstractions Panel for this."
-  The Activity line of a standing act is not written yet. The end of the
-  residency holding MODELHOST-H8 names is not proven.
+  hosts (ROUTE-R3) are not built. The held question's words are a
+  proposal the owner has not read. The end of the residency holding
+  MODELHOST-H8 names is not proven.
 - The framed Go and C++ clients generated over Thrift are a development
   surface; they carry no cross-language conformance run of their own yet.

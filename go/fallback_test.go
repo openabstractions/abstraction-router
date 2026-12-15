@@ -219,15 +219,9 @@ func TestOneRequestRoutedThroughThreeOutcomes(t *testing.T) {
 	tr := watchEveryRequest(t)
 
 	r := New(liveHosts(t)...)
-	endpoint := routerFixtureEndpoint(t, "route58")
-	s, err := Start(endpoint, r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
 	r.Survey()
 
-	c := &Client{Endpoint: endpoint}
+	c := &Client{r: r}
 	cl := &caller{ask: c.Ask, http: &http.Client{Transport: tr, Timeout: 5 * time.Minute}, address: chatAddresses(r)}
 
 	res, err := c.Ask(Request{Op: OpResidency})
