@@ -1285,6 +1285,12 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 	if profile == "" {
 		profile = ProfileChat
 	}
+	if serves, _ := r.servesProfile(s, profile); !serves {
+		if why := r.reasonOnly(ctx, profile); why != "" {
+			d.Verdict, d.Why = NoHost, why
+			return d, s.at
+		}
+	}
 	if !r.anyServes(s, profile) {
 		d.Verdict, d.Why = NoHost, "no host serves the "+profile+" profile"
 		return d, s.at
@@ -1583,7 +1589,13 @@ func (s snapshot) pickServing(fam string, h *Host, profile string, exact *exactN
 // profiles. A router with no servable host answers true, and its decisions
 // keep reading not-here.
 func (r *Router) anyServes(s snapshot, profile string) bool {
-	servable := false
+	serves, servable := r.servesProfile(s, profile)
+	return serves || !servable
+}
+
+// servesProfile reports whether a servable host serves profile, and whether
+// any host is servable at all.
+func (r *Router) servesProfile(s snapshot, profile string) (serves, servable bool) {
 	for _, h := range r.Hosts() {
 		if !h.Servable() {
 			continue
@@ -1597,15 +1609,28 @@ func (r *Router) anyServes(s snapshot, profile string) bool {
 				}
 				aliases++
 				if s.serves(h, a.Name, profile) {
-					return true
+					return true, true
 				}
 			}
 		}
 		if aliases == 0 && has(h.HostProfiles(), profile) {
-			return true
+			return true, true
 		}
 	}
-	return !servable
+	return false, servable
+}
+
+// reasonOnly is the Unavailable reason of the first reason-only host
+// declared for profile, or "".
+func (r *Router) reasonOnly(ctx context.Context, profile string) string {
+	for _, h := range r.Hosts() {
+		if h.ReasonOnly && has(h.Profiles, profile) {
+			if why := h.UnavailableReasonContext(ctx); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
 }
 
 func residentOf(s snapshot, fam, host string) []string {

@@ -175,7 +175,7 @@ func (h *Host) Serve(ctx context.Context) error {
 					return residentsReceiver{receiver: &receiver{provider: h.router, call: call, policy: policy, ctx: ctx}, residents: residents, ctx: ctx}
 				}}
 				var response []byte
-				response, err = wire.ServeEndpointContext(callCtx, call.Frame, "openabstractions", "", dispatch, changes)
+				response, err = wire.ServeEndpointContext(listen.DispatchContext(callCtx, call), call.Frame, "openabstractions", "", dispatch, changes)
 				if err == nil {
 					err = call.Reply(response)
 				}

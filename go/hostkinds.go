@@ -36,29 +36,41 @@ type hostKindDoc struct {
 	SpeechFormats []string          `json:"speech_formats,omitempty"`
 	Probes        []hostProbeDoc    `json:"probes,omitempty"`
 	ModelsWire    string            `json:"models_wire,omitempty"`
+	Aliases       []string          `json:"aliases,omitempty"`
 }
 
 // ParseHostKinds reads a host-kinds.json document (router.thrift HostKinds).
 // A kind needs a kind, a title and a wire; one kind named twice is refused.
 func ParseHostKinds(raw []byte) ([]wire.HostKind, error) {
+	kinds, _, err := parseHostKinds(raw)
+	return kinds, err
+}
+
+// parseHostKinds also reads the other names a kind is known by, which only
+// name it to a person and never route.
+func parseHostKinds(raw []byte) ([]wire.HostKind, map[string]string, error) {
 	var doc struct {
 		Kinds []hostKindDoc `json:"kinds"`
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(raw)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrHostKinds, err)
+		return nil, nil, fmt.Errorf("%w: %v", ErrHostKinds, err)
 	}
+	aliases := map[string]string{}
 	seen := map[string]bool{}
 	out := make([]wire.HostKind, 0, len(doc.Kinds))
 	for _, k := range doc.Kinds {
 		if k.Kind == "" || k.Title == "" || k.Wire == "" {
-			return nil, fmt.Errorf("%w: a kind needs kind, title and wire", ErrHostKinds)
+			return nil, nil, fmt.Errorf("%w: a kind needs kind, title and wire", ErrHostKinds)
 		}
 		if seen[k.Kind] {
-			return nil, fmt.Errorf("%w: kind %q is listed twice", ErrHostKinds, k.Kind)
+			return nil, nil, fmt.Errorf("%w: kind %q is listed twice", ErrHostKinds, k.Kind)
 		}
 		seen[k.Kind] = true
+		for _, alias := range k.Aliases {
+			aliases[strings.ToLower(alias)] = k.Kind
+		}
 		kind := wire.HostKind{Kind: k.Kind, Title: k.Title, Wire: k.Wire, DefaultBase: strings.TrimRight(k.DefaultBase, "/"),
 			Paths: k.Paths, SpeechFormats: k.SpeechFormats, ModelsWire: k.ModelsWire}
 		for _, p := range k.Probes {
@@ -66,13 +78,19 @@ func ParseHostKinds(raw []byte) ([]wire.HostKind, error) {
 		}
 		out = append(out, kind)
 	}
-	return out, nil
+	for alias := range aliases {
+		if seen[alias] {
+			return nil, nil, fmt.Errorf("%w: alias %q is also a kind", ErrHostKinds, alias)
+		}
+	}
+	return out, aliases, nil
 }
 
 var hostKinds struct {
 	sync.RWMutex
-	core  []wire.HostKind
-	added []wire.HostKind
+	core    []wire.HostKind
+	aliases map[string]string
+	added   []wire.HostKind
 }
 
 // HostKindsFile is the name of the catalogue installed beside the runtime.
@@ -84,12 +102,14 @@ const HostKindsFile = "host-kinds.json"
 func LoadHostKinds(path string) error {
 	raw, err := os.ReadFile(path)
 	var kinds []wire.HostKind
+	var aliases map[string]string
 	if err == nil {
-		kinds, err = ParseHostKinds(raw)
+		kinds, aliases, err = parseHostKinds(raw)
 	}
 	hostKinds.Lock()
 	defer hostKinds.Unlock()
 	hostKinds.core = kinds
+	hostKinds.aliases = aliases
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrHostKinds, err)
 	}
@@ -162,3 +182,20 @@ func DeclareHostKind(k wire.HostKind) (ok bool) {
 
 // HostKind is one kind of local server the router reaches by data.
 type HostKind = wire.HostKind
+
+// HostKindTitle is the title of the kind a person knows by name: the kind
+// itself or one of its other names, compared without case.
+func HostKindTitle(name string) (string, bool) {
+	hostKinds.RLock()
+	defer hostKinds.RUnlock()
+	name = strings.ToLower(name)
+	if kind, ok := hostKinds.aliases[name]; ok {
+		name = kind
+	}
+	for _, k := range append(slices.Clone(coreKinds()), hostKinds.added...) {
+		if strings.ToLower(k.Kind) == name {
+			return k.Title, true
+		}
+	}
+	return "", false
+}

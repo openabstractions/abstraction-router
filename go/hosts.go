@@ -76,6 +76,10 @@ type Host struct {
 	// with that reason, and no route goes to it, so another host serving
 	// the family takes the request.
 	Unavailable func() string
+	// ReasonOnly marks a declared host the router never tries: it serves
+	// nothing, and its Unavailable reason is the answer to a request for
+	// one of its Profiles that no other host serves.
+	ReasonOnly bool
 	// CurrentUnavailable checks this host's current eligibility under the
 	// calling survey, Pick or Offer's context.
 	CurrentUnavailable func(context.Context) string
