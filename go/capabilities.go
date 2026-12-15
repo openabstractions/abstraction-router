@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -761,6 +762,21 @@ func (r *Router) AliasCapabilities(host, name string) *ModelCapabilities {
 		}
 	}
 	return nil
+}
+
+// Inventory reads the models h can serve now: its owner's reported
+// inventory, a native server's live list, or the models h was built with.
+func (h *Host) Inventory(ctx context.Context) ([]string, error) {
+	if h.installed == nil {
+		return nil, errors.New("router: the host lists no models")
+	}
+	return h.installed(ctx, h)
+}
+
+// ReportInventory supplies the models h's owner serves now, read on each
+// survey in place of the models h was built with. A nil read restores them.
+func (h *Host) ReportInventory(read func(ctx context.Context) ([]string, error)) {
+	h.inventory = read
 }
 
 // ReportCapabilities sets how the survey reads the capability facts of h's

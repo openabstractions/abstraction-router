@@ -47,6 +47,42 @@ type remoteLink struct {
 	profiles      map[string][]string
 	objects       map[string][]ModelObject
 	objectAliases map[string][]string
+	// resident is each servable remote name the remote's own router reported
+	// held in its last listing; roundTrip is how long that listing took to
+	// answer. Together they say a paired model is already loaded and how far
+	// away it is.
+	resident  []string
+	roundTrip time.Duration
+	// now reads the clock that times a listing; nil is time.Now.
+	now func() time.Time
+}
+
+// pairedNearBound is the round trip at or under which a paired runtime that
+// already holds a model outranks a server on this machine that would load it.
+const pairedNearBound = 20 * time.Millisecond
+
+func (l *remoteLink) clock() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+// heldNear is the remote's names held at its last listing when that
+// listing's round trip was at most pairedNearBound, and the round trip.
+func (l *remoteLink) heldNear() ([]string, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.roundTrip <= 0 || l.roundTrip > pairedNearBound {
+		return nil, l.roundTrip
+	}
+	return slices.Clone(l.resident), l.roundTrip
+}
+
+func (l *remoteLink) residentNames() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.resident)
 }
 
 // NewRemote is a remote runtime under explicit trust: address is host:port,
@@ -88,16 +124,19 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 		remote:   &remoteLink{client: client},
 		resident: func(context.Context, *Host) ([]string, error) { return nil, nil }}
 	h.listing = func(ctx context.Context, h *Host, _ map[string]string) ([]string, error) {
+		started := h.remote.clock()
 		models, err := h.remote.client(ctx).Models(false)
+		roundTrip := max(h.remote.clock().Sub(started), time.Nanosecond)
 		noteSurveySourceRead(ctx, err == nil)
 		if err != nil {
 			h.remote.mu.Lock()
 			h.remote.objects = nil
 			h.remote.objectAliases = nil
+			h.remote.resident, h.remote.roundTrip = nil, 0
 			h.remote.mu.Unlock()
 			return nil, fmt.Errorf("remote %s: %w", address, err)
 		}
-		var out []string
+		var out, resident []string
 		contexts := map[string]modelContext{}
 		profiles := map[string][]string{}
 		unreported := map[string]bool{}
@@ -123,6 +162,9 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 				}
 				if !has(out, a.Name) {
 					out = append(out, a.Name)
+				}
+				if a.Resident && !has(resident, a.Name) {
+					resident = append(resident, a.Name)
 				}
 				observed := modelContext{maximum: a.ContextLength, effective: a.EffectiveContextLength, output: a.OutputLength}
 				prior, seen := contexts[a.Name]
@@ -153,6 +195,7 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 		h.remote.profiles = profiles
 		h.remote.objects = objects
 		h.remote.objectAliases = objectAliases
+		h.remote.resident, h.remote.roundTrip = resident, roundTrip
 		h.remote.mu.Unlock()
 		return out, nil
 	}

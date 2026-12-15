@@ -12,6 +12,8 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#pragma push_macro("interface")
+#undef interface
 
 namespace abstraction { namespace ipc { namespace detail { struct GeneratedFrameCall; } } }
 
@@ -403,6 +405,8 @@ inline const std::vector<std::string> kEndpointDescriptionOutcomeNames = {"descr
 
 inline const std::vector<std::string> kProfiles = {"chat", "embed", "transcription", "speech", "image", "live", "video"};
 
+inline const std::vector<std::string> kModelsWires = {"ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"};
+
 inline const std::vector<std::string> kVerdicts = {"resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"};
 
 inline const std::vector<std::string> kWireKinds = {"openai-compatible", "anthropic-messages", "deepgram-prerecorded", "elevenlabs-stream", "stability-v2beta", "fal-queue", "replicate-predictions", "openai-realtime", "oa-remote@1"};
@@ -485,7 +489,7 @@ struct ModelCapabilities {
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
 // capabilities are this alias's own on its host, never merged with the same
-// family on another host. hosted is true for a name read from a hosted host's
+// family on another host. hosted is true for a name read from a hosted server's
 // model listing; such a name is never resident. profiles are what the host's
 // own model metadata says this name serves; empty when the host reports none,
 // and then its HostState profiles apply. held_in names the storage inventory
@@ -529,14 +533,13 @@ struct Component {
     std::string name;
 };
 
-// The provider's selected program loading weights (vocabulary D12), identified
-// within its host and registration generation. Version is omitted when
-// unreported. Source is display provenance, never an executable path or
-// authority claim. binding is the engine's binding kind by its wire word and
-// binding_reason its recorded reason, projected from the provider's endpoint
-// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
-// the engine's Technical details; both are omitted when the provider declared
-// none.
+// The provider's selected program loading weights, identified within its host
+// and registration generation. Version is omitted when unreported. Source is
+// display provenance, never an executable path or authority claim. binding is
+// the engine's binding kind by its wire word and binding_reason its recorded
+// reason, projected from the provider's endpoint description
+// (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+// engine's Technical details; both are omitted when the provider declared none.
 struct Engine {
     std::string id;
     std::string name;
@@ -596,7 +599,7 @@ struct ModelObject {
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
 // never asked for. offered carries engine associations from kept registry model
-// offers for models the PC lacks, each with source offer.
+// offers for models this machine lacks, each with source offer.
 struct Family {
     std::string family;
     std::vector<Alias> names;
@@ -643,15 +646,14 @@ struct ResidentModel {
 // profiles are what the host serves: those its registration declares, or its
 // wire's default (every seeded profile for a host on this machine and
 // openai-compatible, chat for another wire). declared_by names what registered
-// the host: operator for a person's configuration, the product's name (ollama,
-// lmstudio, docker-model-runner, foundry-local) for a host that product's own
-// record declared, or default for a built-in address; it is omitted when
-// unknown. A hosted host is a provider endpoint reached over the network by its
-// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-// abstraction.credentials entry the service applies to its listing and
-// requests; the snapshot carries the name and never a header value. A listing
-// the applier refuses reads up false with why credential:<outcome>:<name>. A
-// host on this machine omits all three.
+// the host: operator for a person's settings, the product's name for a host
+// that product's own record declared, or default for a built-in address; it is
+// omitted when unknown. A hosted server is a provider endpoint reached over the
+// network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential
+// names the abstraction.credentials entry the service applies to its listing
+// and requests; the snapshot carries the name and never a header value. A
+// listing the applier refuses reads up false with why
+// credential:<outcome>:<name>. A host on this machine omits all three.
 struct HostState {
     std::string host;
     std::string base;
@@ -669,6 +671,61 @@ struct HostState {
     std::optional<std::string> availability_cause;
     std::vector<Engine> engines;
     std::vector<ResidentModel> residents;
+};
+
+// One place on this machine where a local server's own records say where it
+// listens. The router reads it when it surveys hosts and never connects, runs a
+// command or polls to find an address. os limits the probe to one GOOS value;
+// empty applies everywhere. path is a file, with {home} for the account's home
+// folder and {appdata} for its roaming application data folder; json_pointer
+// names the address in that file as host:port or a URL. env names an
+// environment variable of the person's session whose value is the address as
+// host, host:port or a URL. port_pointer and host_pointer name a port and a
+// listening interface in path; the address joins them with default_base's
+// scheme, and an absent or unspecified interface reads as loopback.
+// when_pointer and when_equals make the probe apply only when the value at
+// when_pointer in path equals when_equals, a JSON literal. requires is a path
+// that must exist. Every condition of one probe must hold. A probe with neither
+// an address source nor a condition-only match yields nothing; a probe whose
+// conditions hold but which names no address yields default_base.
+struct HostProbe {
+    std::string os;
+    std::string path;
+    std::string json_pointer;
+    std::string env;
+    std::string port_pointer;
+    std::string host_pointer;
+    std::string when_pointer;
+    std::string when_equals;
+    std::string requires_;
+};
+
+// One kind of local server the router can reach. kind is its stable name and
+// title its display name. wire is the protocol the router asks it for work
+// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+// the router reads its model list, loaded models and context windows through
+// and asks it to load a model through: one of models_wires, or empty for the
+// inference wire's own model list with no loaded state. default_base is the
+// address its vendor documents. paths maps a profile to the request path that
+// profile is served at below the base. speech_formats are the audio formats its
+// speech path produces. probes are where its own records say where it listens,
+// in order; the first that yields an address wins.
+struct HostKind {
+    std::string kind;
+    std::string title;
+    std::string wire;
+    std::string default_base;
+    std::map<std::string, std::string> paths;
+    std::vector<std::string> speech_formats;
+    std::vector<HostProbe> probes;
+    std::string models_wire;
+};
+
+// The catalogue document host-kinds.json: the local server kinds the router
+// reaches by data. Core ships one from its installer; engine packages and
+// integrations add kinds through their declarations.
+struct HostKinds {
+    std::vector<HostKind> kinds;
 };
 
 struct Ask {
@@ -794,9 +851,10 @@ struct HostsObservation {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 struct EndpointRefusalDetail {
     std::string source;
     EndpointRefusalDecision decision{};
@@ -1106,6 +1164,9 @@ inline void enc_family(std::string&, const Family&, int);
 inline void enc_models_snapshot(std::string&, const ModelsSnapshot&, int);
 inline void enc_resident_model(std::string&, const ResidentModel&, int);
 inline void enc_host_state(std::string&, const HostState&, int);
+inline void enc_host_probe(std::string&, const HostProbe&, int);
+inline void enc_host_kind(std::string&, const HostKind&, int);
+inline void enc_host_kinds(std::string&, const HostKinds&, int);
 inline void enc_ask(std::string&, const Ask&, int);
 inline void enc_hosts_snapshot(std::string&, const HostsSnapshot&, int);
 inline void enc_decision(std::string&, const Decision&, int);
@@ -1979,6 +2040,212 @@ inline void enc_host_state(std::string& out, const HostState& v, int depth) {
         out += ": ";
         enc_list<ResidentModel>(out, v.residents, depth + 1, enc_resident_model);
     }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_host_probe(std::string& out, const HostProbe& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.os.size()); n > 16ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.path.size()); n > 260ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.path.size(); ++i) { const auto c = static_cast<unsigned char>(v.path[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.path.size() && static_cast<unsigned char>(v.path[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.json_pointer.size()); n > 96ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.json_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.json_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.json_pointer.size() && static_cast<unsigned char>(v.json_pointer[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.env.size()); n > 64ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.env.size(); ++i) { const auto c = static_cast<unsigned char>(v.env[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.env.size() && static_cast<unsigned char>(v.env[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.port_pointer.size()); n > 96ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.port_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.port_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.port_pointer.size() && static_cast<unsigned char>(v.port_pointer[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.host_pointer.size()); n > 96ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.host_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.host_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.host_pointer.size() && static_cast<unsigned char>(v.host_pointer[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.when_pointer.size()); n > 96ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.when_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.when_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.when_pointer.size() && static_cast<unsigned char>(v.when_pointer[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.when_equals.size()); n > 96ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.when_equals.size(); ++i) { const auto c = static_cast<unsigned char>(v.when_equals[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.when_equals.size() && static_cast<unsigned char>(v.when_equals[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.requires_.size()); n > 260ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.requires_.size(); ++i) { const auto c = static_cast<unsigned char>(v.requires_[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.requires_.size() && static_cast<unsigned char>(v.requires_[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    bool first = true;
+    if (!v.os.empty()) {
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "os");
+        out += ": ";
+        esc(out, v.os);
+    }
+    if (!v.path.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "path");
+        out += ": ";
+        esc(out, v.path);
+    }
+    if (!v.json_pointer.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "json_pointer");
+        out += ": ";
+        esc(out, v.json_pointer);
+    }
+    if (!v.env.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "env");
+        out += ": ";
+        esc(out, v.env);
+    }
+    if (!v.port_pointer.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "port_pointer");
+        out += ": ";
+        esc(out, v.port_pointer);
+    }
+    if (!v.host_pointer.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "host_pointer");
+        out += ": ";
+        esc(out, v.host_pointer);
+    }
+    if (!v.when_pointer.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "when_pointer");
+        out += ": ";
+        esc(out, v.when_pointer);
+    }
+    if (!v.when_equals.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "when_equals");
+        out += ": ";
+        esc(out, v.when_equals);
+    }
+    if (!v.requires_.empty()) {
+        if (!first) out += ',';
+        first = false;
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "requires");
+        out += ": ";
+        esc(out, v.requires_);
+    }
+    if (!first) { out += '\n'; pad(out, depth); }
+    out += '}';
+}
+
+inline void enc_host_kind(std::string& out, const HostKind& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.kind.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.kind.size(); ++i) { const auto c = static_cast<unsigned char>(v.kind[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.kind.size() && static_cast<unsigned char>(v.kind[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.title.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.title.size(); ++i) { const auto c = static_cast<unsigned char>(v.title[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.title.size() && static_cast<unsigned char>(v.title[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.wire.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.wire.size(); ++i) { const auto c = static_cast<unsigned char>(v.wire[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.wire.size() && static_cast<unsigned char>(v.wire[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.default_base.size()); n > 128ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.default_base.size(); ++i) { const auto c = static_cast<unsigned char>(v.default_base[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.default_base.size() && static_cast<unsigned char>(v.default_base[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    if (const auto n = static_cast<std::uint64_t>(v.paths.size()); n > 8ULL) throw Refusal("bad_value",0);
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.second;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) throw Refusal("bad_value",0);
+    }
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.second;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.speech_formats.size()); n > 16ULL) throw Refusal("bad_value",0);
+    for (const auto& oaElement : v.speech_formats) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 16ULL) throw Refusal("bad_value",0);
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.probes.size()); n > 6ULL) throw Refusal("bad_value",0);
+    if (const auto n = static_cast<std::uint64_t>(v.models_wire.size()); n > 64ULL) throw Refusal("bad_value",0);
+    for (std::size_t i = 0; i < v.models_wire.size(); ++i) { const auto c = static_cast<unsigned char>(v.models_wire[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.models_wire.size() && static_cast<unsigned char>(v.models_wire[i + 1]) <= 0x9f)) throw Refusal("bad_value",0); }
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "kind");
+    out += ": ";
+    esc(out, v.kind);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "title");
+    out += ": ";
+    esc(out, v.title);
+    out += ',';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "wire");
+    out += ": ";
+    esc(out, v.wire);
+    if (!v.default_base.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "default_base");
+        out += ": ";
+        esc(out, v.default_base);
+    }
+    if (!v.paths.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "paths");
+        out += ": ";
+        strmap(out, v.paths, depth + 1);
+    }
+    if (!v.speech_formats.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "speech_formats");
+        out += ": ";
+        strs(out, v.speech_formats, depth + 1);
+    }
+    if (!v.probes.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "probes");
+        out += ": ";
+        enc_list<HostProbe>(out, v.probes, depth + 1, enc_host_probe);
+    }
+    if (!v.models_wire.empty()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "models_wire");
+        out += ": ";
+        esc(out, v.models_wire);
+    }
+    out += '\n';
+    pad(out, depth);
+    out += '}';
+}
+
+inline void enc_host_kinds(std::string& out, const HostKinds& v, int depth) {
+    if (const auto n = static_cast<std::uint64_t>(v.kinds.size()); n > 16ULL) throw Refusal("bad_value",0);
+    out += '{';
+    out += '\n';
+    pad(out, depth + 1);
+    esc(out, "kinds");
+    out += ": ";
+    enc_list<HostKind>(out, v.kinds, depth + 1, enc_host_kind);
     out += '\n';
     pad(out, depth);
     out += '}';
@@ -3377,6 +3644,9 @@ inline Family decode_family(Reader& r);
 inline ModelsSnapshot decode_models_snapshot(Reader& r);
 inline ResidentModel decode_resident_model(Reader& r);
 inline HostState decode_host_state(Reader& r);
+inline HostProbe decode_host_probe(Reader& r);
+inline HostKind decode_host_kind(Reader& r);
+inline HostKinds decode_host_kinds(Reader& r);
 inline Ask decode_ask(Reader& r);
 inline HostsSnapshot decode_hosts_snapshot(Reader& r);
 inline Decision decode_decision(Reader& r);
@@ -4369,6 +4639,219 @@ inline HostState decode_host_state(Reader& r) {
     if ((seen & 127u) != 127u) r.refuse("missing_field");
     if (const auto n = static_cast<std::uint64_t>(v.engines.size()); n > 64ULL) r.refuse("bad_value");
     if (const auto n = static_cast<std::uint64_t>(v.residents.size()); n > 256ULL) r.refuse("bad_value");
+    return v;
+}
+
+inline HostProbe decode_host_probe(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    HostProbe v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "os") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.os = r.str();
+            } else if (key == "path") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.path = r.str();
+            } else if (key == "json_pointer") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.json_pointer = r.str();
+            } else if (key == "env") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.env = r.str();
+            } else if (key == "port_pointer") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.port_pointer = r.str();
+            } else if (key == "host_pointer") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.host_pointer = r.str();
+            } else if (key == "when_pointer") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.when_pointer = r.str();
+            } else if (key == "when_equals") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.when_equals = r.str();
+            } else if (key == "requires") {
+                if (seen & 256u) r.refuse("duplicate_field");
+                seen |= 256u;
+                v.requires_ = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if (const auto n = static_cast<std::uint64_t>(v.os.size()); n > 16ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.path.size()); n > 260ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.path.size(); ++i) { const auto c = static_cast<unsigned char>(v.path[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.path.size() && static_cast<unsigned char>(v.path[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.json_pointer.size()); n > 96ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.json_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.json_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.json_pointer.size() && static_cast<unsigned char>(v.json_pointer[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.env.size()); n > 64ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.env.size(); ++i) { const auto c = static_cast<unsigned char>(v.env[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.env.size() && static_cast<unsigned char>(v.env[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.port_pointer.size()); n > 96ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.port_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.port_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.port_pointer.size() && static_cast<unsigned char>(v.port_pointer[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.host_pointer.size()); n > 96ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.host_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.host_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.host_pointer.size() && static_cast<unsigned char>(v.host_pointer[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.when_pointer.size()); n > 96ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.when_pointer.size(); ++i) { const auto c = static_cast<unsigned char>(v.when_pointer[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.when_pointer.size() && static_cast<unsigned char>(v.when_pointer[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.when_equals.size()); n > 96ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.when_equals.size(); ++i) { const auto c = static_cast<unsigned char>(v.when_equals[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.when_equals.size() && static_cast<unsigned char>(v.when_equals[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.requires_.size()); n > 260ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.requires_.size(); ++i) { const auto c = static_cast<unsigned char>(v.requires_[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.requires_.size() && static_cast<unsigned char>(v.requires_[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline HostKind decode_host_kind(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    HostKind v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "kind") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.kind = r.str();
+            } else if (key == "title") {
+                if (seen & 2u) r.refuse("duplicate_field");
+                seen |= 2u;
+                v.title = r.str();
+            } else if (key == "wire") {
+                if (seen & 4u) r.refuse("duplicate_field");
+                seen |= 4u;
+                v.wire = r.str();
+            } else if (key == "default_base") {
+                if (seen & 8u) r.refuse("duplicate_field");
+                seen |= 8u;
+                v.default_base = r.str();
+            } else if (key == "paths") {
+                if (seen & 16u) r.refuse("duplicate_field");
+                seen |= 16u;
+                v.paths = str_map(r);
+            } else if (key == "speech_formats") {
+                if (seen & 32u) r.refuse("duplicate_field");
+                seen |= 32u;
+                v.speech_formats = r.str_list();
+            } else if (key == "probes") {
+                if (seen & 64u) r.refuse("duplicate_field");
+                seen |= 64u;
+                v.probes = decode_list<HostProbe>(r, decode_host_probe);
+            } else if (key == "models_wire") {
+                if (seen & 128u) r.refuse("duplicate_field");
+                seen |= 128u;
+                v.models_wire = r.str();
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 7u) != 7u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.kind.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.kind.size(); ++i) { const auto c = static_cast<unsigned char>(v.kind[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.kind.size() && static_cast<unsigned char>(v.kind[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.title.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.title.size(); ++i) { const auto c = static_cast<unsigned char>(v.title[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.title.size() && static_cast<unsigned char>(v.title[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.wire.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.wire.size(); ++i) { const auto c = static_cast<unsigned char>(v.wire[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.wire.size() && static_cast<unsigned char>(v.wire[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.default_base.size()); n > 128ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.default_base.size(); ++i) { const auto c = static_cast<unsigned char>(v.default_base[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.default_base.size() && static_cast<unsigned char>(v.default_base[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    if (const auto n = static_cast<std::uint64_t>(v.paths.size()); n > 8ULL) r.refuse("bad_value");
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.first;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 64ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.second;
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 128ULL) r.refuse("bad_value");
+    }
+    for (const auto& oaEntry : v.paths) { const auto& oaElement = oaEntry.second;
+    for (std::size_t i = 0; i < oaElement.size(); ++i) { const auto c = static_cast<unsigned char>(oaElement[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < oaElement.size() && static_cast<unsigned char>(oaElement[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.speech_formats.size()); n > 16ULL) r.refuse("bad_value");
+    for (const auto& oaElement : v.speech_formats) {
+    if (const auto n = static_cast<std::uint64_t>(oaElement.size()); n < 1ULL || n > 16ULL) r.refuse("bad_value");
+    }
+    if (const auto n = static_cast<std::uint64_t>(v.probes.size()); n > 6ULL) r.refuse("bad_value");
+    if (const auto n = static_cast<std::uint64_t>(v.models_wire.size()); n > 64ULL) r.refuse("bad_value");
+    for (std::size_t i = 0; i < v.models_wire.size(); ++i) { const auto c = static_cast<unsigned char>(v.models_wire[i]); if (c < 0x20 || c == 0x7f || (c == 0xc2 && i + 1 < v.models_wire.size() && static_cast<unsigned char>(v.models_wire[i + 1]) <= 0x9f)) r.refuse("bad_value"); }
+    return v;
+}
+
+inline HostKinds decode_host_kinds(Reader& r) {
+    if (r.at() != '{') r.refuse("wrong_type");
+    r.enter();
+    ++r.pos;
+    HostKinds v;
+    std::map<std::string, bool> unknown_keys;
+    std::uint32_t seen = 0;
+    r.skip_ws();
+    if (r.at() != '}') {
+        for (;;) {
+            r.skip_ws();
+            if (r.at() != '"') r.refuse("malformed");
+            const std::string key = r.str();
+            r.skip_ws();
+            if (r.at() != ':') r.refuse("malformed");
+            ++r.pos;
+            r.skip_ws();
+            if (key == "kinds") {
+                if (seen & 1u) r.refuse("duplicate_field");
+                seen |= 1u;
+                v.kinds = decode_list<HostKind>(r, decode_host_kind);
+            } else {
+                if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
+                r.skip_value();
+            }
+            r.skip_ws();
+            if (r.at() != ',') break;
+            ++r.pos;
+        }
+    }
+    if (r.at() != '}') r.refuse("malformed");
+    ++r.pos;
+    --r.depth;
+    if ((seen & 1u) != 1u) r.refuse("missing_field");
+    if (const auto n = static_cast<std::uint64_t>(v.kinds.size()); n > 16ULL) r.refuse("bad_value");
     return v;
 }
 
@@ -6195,6 +6678,51 @@ template <> inline HostState from_json<HostState>(std::string_view data) {
     return v;
 }
 
+inline std::string to_json(const HostProbe& v) {
+    std::string out;
+    detail::enc_host_probe(out, v, 0);
+    return out;
+}
+
+template <> inline HostProbe from_json<HostProbe>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    HostProbe v = detail::decode_host_probe(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const HostKind& v) {
+    std::string out;
+    detail::enc_host_kind(out, v, 0);
+    return out;
+}
+
+template <> inline HostKind from_json<HostKind>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    HostKind v = detail::decode_host_kind(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
+inline std::string to_json(const HostKinds& v) {
+    std::string out;
+    detail::enc_host_kinds(out, v, 0);
+    return out;
+}
+
+template <> inline HostKinds from_json<HostKinds>(std::string_view data) {
+    detail::Reader r{data};
+    r.skip_ws();
+    HostKinds v = detail::decode_host_kinds(r);
+    r.skip_ws();
+    if (r.pos < r.buf.size()) r.refuse("trailing_bytes");
+    return v;
+}
+
 inline std::string to_json(const Ask& v) {
     std::string out;
     detail::enc_ask(out, v, 0);
@@ -6735,3 +7263,4 @@ std::pair<std::vector<std::string>,std::map<std::string,std::string>>(*metadata_
 };
 
 }  // namespace abstraction::router
+#pragma pop_macro("interface")

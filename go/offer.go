@@ -129,7 +129,7 @@ func (r *Router) OfferContext(ctx context.Context, req Request) ([]Offer, time.T
 	if req.Fresh {
 		readCtx = offerCtx
 	}
-	s, err := r.latest(readCtx, req.Fresh, "")
+	s, err := r.latest(r.listingRead(readCtx), req.Fresh, "")
 	if err != nil {
 		return nil, time.Time{}, err
 	}

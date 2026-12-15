@@ -162,7 +162,7 @@ func TestAComfyUIAliasMatchesItsStoreNameExactly(t *testing.T) {
 		"/models":                  `["diffusion_models"]`,
 		"/models/diffusion_models": `["wan2.2_ti2v_5B_fp16.safetensors"]`,
 	})
-	r := New(ComfyUI(comfy))
+	r := New(checkpointHost(comfy))
 	r.SetHeld([]HeldObject{{
 		Store: "comfyui", Names: []string{"diffusion_models/wan2.2_ti2v_5B_fp16.safetensors"},
 		Descriptor: map[string]string{"family": "wan2.2-5b-ti2v", "format": "safetensors", "source": "comfyui"},

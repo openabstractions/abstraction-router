@@ -122,11 +122,15 @@ Names, filename-derived digests and family equality MUST NOT establish it.
 `would_load` outcome names a candidate server; asking that server is the
 caller's own next step, and MUST NOT be performed by the router itself.
 
-**[ROUTE-D2] A resident server outranks one that would load; a hosted
-server is asked last.** A server already holding the model MUST outrank one
-that would load it, however the request ordered its allowance. A hosted
-server MUST be asked only after every resident and would-load server on
-this machine, unless the request's allowance names only hosted servers.
+**[ROUTE-D2] This machine first, then the person's paired runtimes, then
+third-party hosted servers.** Candidates MUST rank in this order, however
+the request ordered its allowance: a server on this machine holding the
+model, a server on this machine that would load it, a paired runtime
+(`ROUTE-S4`) holding it, a paired runtime that would load it, then a
+third-party hosted server. A paired runtime whose own router listed the
+model as held MUST rank before a server on this machine that would load it
+when that listing's measured round trip was at most 20 ms. A paired runtime
+that does not answer leaves the pick, and the next candidate serves.
 Order beyond that is the caller's own preference, and the service MUST keep
 it.
 
@@ -137,13 +141,14 @@ alias a server lists (a quant or a file), the router MUST serve that alias,
 loading it if needed, or refuse with the reason. A resident sibling of the
 same family MUST NOT answer it silently; the refusal names the sibling it
 kept out. When the caller names only the family, a file the server already
-holds wins, and otherwise the server's own order decides; the decision's
+holds wins, and otherwise the server's own order decides; the outcome's
 `model` and `why` name the served alias (A-F20). The router reads a name
 stating a quant as that quant, which every alias stating the same quant
 serves, and a name ending in a model-file extension as that file alone. A
 name equal to one server's full listed alias is also exact; for llama.cpp
 that is the file-derived name. A bare family name (`qwen3.6-35b-a3b`,
-`qwen/qwen3.6-35b-a3b`) stays a family request.
+`qwen/qwen3.6-35b-a3b`) stays a family request. A caller that needs one file names the
+file or its quant, and `RequestV3.model_ref` names content once it resolves.
 
 **[ROUTE-D4] `PickRequest.allowed` bounds which servers may answer.**
 Absent, it MUST allow every servable server. Present with `servers: []`, it
@@ -284,7 +289,7 @@ An empty `after` MUST answer `changed` at once with the current cursor. Given
 a cursor, it MUST wait up to `wait_ms` for anything `Hosts` would answer
 differently and answer `changed` with a new cursor, or `unchanged` with the
 same one. Survey commits and declaration and pairing changes wake it, the
-inputs `ObserveOffer` follows. Each routing decision wakes it too, because
+inputs `ObserveOffer` follows. Each routing outcome wakes it too, because
 `Hosts` answers the decision audit in `asked`. It MUST never start a survey; `Hosts(fresh)`
 asks for one. It is gated as `Hosts` is, rechecked after every read and wake.
 A cursor of another runtime instance or another caller reads `gap`.
@@ -317,7 +322,12 @@ this machine and every paired runtime not backing off once per request,
 whatever their bound, before answering `not_here` or `no_host`. Storing a
 host's credential is a host change for that host: it MUST be read at once,
 and a survey that read it before records nothing and is joined no more. A
-fresh call and a declaration or pairing change read every host at once.
+fresh call and a declaration or pairing change read every host at once. A
+native server on this machine that states its own models has no reading
+bound while it runs: a `Models`, `Offer`, `Hosts` or `ObserveOffer` call
+reads it when the call starts. A stopped one keeps its last reading and is
+not started. `Pick` keeps the 60 s bound. Held by: serve
+`TestRunningProviderModelsReadWhenAsked`.
 
 **[ROUTE-D14] A native server states its own residency.** A native
 server's residency MUST be read from the display capabilities `resident`
@@ -571,7 +581,7 @@ outcome word such as `not_allowed` is a routing decision, carried in the
 decision itself, never a transport failure carried in the response's
 code.
 
-**[ROUTE-E3] Offer reports its decision in one typed outcome.** `Offer`
+**[ROUTE-E3] Offer reports its outcome in one typed outcome.** `Offer`
 MUST return `offered` with the observed inventory, including an empty
 inventory. A negative reserve or unsupported request semantics MUST return
 `invalid`; a missing offer or policy decision MUST return `unavailable`.
@@ -657,10 +667,6 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
   router under the remote's own name, and a remote Lemonade alias loses its
   window-at-load marking: without an effective length it is bounded by its
   maximum, where the remote's own `Offer` would answer `unknown`.
-- ROUTE-D2 and ROUTE-S4 rank a remote runtime that already holds a model
-  below a local server that would load it. `DREAM.md`'s multi-machine
-  "Won" prefers the machine that already holds the model. The rule encodes
-  the single-machine reading until the remote ranking is decided.
 - A placement outside `local`, `hosted` and `any` is refused by the
   generated dispatcher with the codec refusal `bad_enum` before the service
   is asked; the legacy line request answers `invalid_request` for it.

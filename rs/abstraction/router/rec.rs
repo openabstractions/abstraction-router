@@ -65,6 +65,26 @@ fn esc(out: &mut ::std::vec::Vec<u8>, s: &str) {
     out.push(b'"');
 }
 
+fn strmap(out: &mut ::std::vec::Vec<u8>, m: &::std::collections::BTreeMap<::std::string::String, ::std::string::String>, depth: i32) {
+    if m.is_empty() {
+        out.extend_from_slice(b"{}");
+        return;
+    }
+    out.extend_from_slice(b"{\n");
+    for (i, (k, v)) in m.iter().enumerate() {
+        pad(out, depth + 1);
+        esc(out, k);
+        out.extend_from_slice(b": ");
+        esc(out, v);
+        if i + 1 < m.len() {
+            out.push(b',');
+        }
+        out.push(b'\n');
+    }
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_list<T>(out: &mut ::std::vec::Vec<u8>, v: &[T], depth: i32, enc: fn(&mut ::std::vec::Vec<u8>, &T, i32)) {
     if v.is_empty() {
         out.extend_from_slice(b"[]");
@@ -377,6 +397,8 @@ pub mod service_error_code {
 
 pub const PROFILES: [&str; 7] = ["chat", "embed", "transcription", "speech", "image", "live", "video"];
 
+pub const MODELS_WIRES: [&str; 3] = ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
+
 pub const VERDICTS: [&str; 8] = ["resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"];
 
 pub const WIRE_KINDS: [&str; 9] = ["openai-compatible", "anthropic-messages", "deepgram-prerecorded", "elevenlabs-stream", "stability-v2beta", "fal-queue", "replicate-predictions", "openai-realtime", "oa-remote@1"];
@@ -467,21 +489,21 @@ pub struct ModelCapabilities {
 
 /// [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
 /// capabilities are this alias's own on its host, never merged with the same
-/// family on another host. hosted is true for a name read from a hosted host's
-/// model listing; such a name is never resident. profiles are what the host's
-/// own model metadata says this name serves; empty when the host reports none,
-/// and then its HostState profiles apply. held_in names the storage inventory
-/// stores holding an object this alias's own name or digest matches, in store
-/// order; empty when no store's object matches this name. host is empty exactly
-/// for a name no host serves, which a store holds and which is never resident
-/// or servable. context_length is the model's maximum supported context window
-/// in tokens, read from host metadata without loading it; zero when the host
-/// reports none. effective_context_length is a positive per-request context
-/// limit the host currently reports: the loaded value when the model is
-/// resident, otherwise its configured value when the host reports one; zero
-/// when unknown. A nonpositive or contradictory effective value is omitted.
-/// output_length is the output token limit the host's model listing or the
-/// engine package's profile key output states for this alias, the listing
+/// family on another host. hosted is true for a name read from a hosted
+/// server's model listing; such a name is never resident. profiles are what the
+/// host's own model metadata says this name serves; empty when the host reports
+/// none, and then its HostState profiles apply. held_in names the storage
+/// inventory stores holding an object this alias's own name or digest matches,
+/// in store order; empty when no store's object matches this name. host is
+/// empty exactly for a name no host serves, which a store holds and which is
+/// never resident or servable. context_length is the model's maximum supported
+/// context window in tokens, read from host metadata without loading it; zero
+/// when the host reports none. effective_context_length is a positive
+/// per-request context limit the host currently reports: the loaded value when
+/// the model is resident, otherwise its configured value when the host reports
+/// one; zero when unknown. A nonpositive or contradictory effective value is
+/// omitted. output_length is the output token limit the host's model listing or
+/// the engine package's profile key output states for this alias, the listing
 /// first; zero when neither states one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Alias {
@@ -513,14 +535,14 @@ pub struct Component {
     pub name: ::std::string::String,
 }
 
-/// The provider's selected program loading weights (vocabulary D12), identified
-/// within its host and registration generation. Version is omitted when
-/// unreported. Source is display provenance, never an executable path or
-/// authority claim. binding is the engine's binding kind by its wire word and
-/// binding_reason its recorded reason, projected from the provider's endpoint
-/// description (engine.<id>.binding and engine.<id>.binding_reason) and shown
-/// in the engine's Technical details; both are omitted when the provider
-/// declared none.
+/// The provider's selected program loading weights, identified within its host
+/// and registration generation. Version is omitted when unreported. Source is
+/// display provenance, never an executable path or authority claim. binding is
+/// the engine's binding kind by its wire word and binding_reason its recorded
+/// reason, projected from the provider's endpoint description
+/// (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+/// engine's Technical details; both are omitted when the provider declared
+/// none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Engine {
     pub id: ::std::string::String,
@@ -583,8 +605,8 @@ pub struct ModelObject {
 /// a part, not a whole model, when that is what it is. title is the model
 /// catalogue's display name for the family, empty when none is known; it is
 /// shown to people and never asked for. offered carries engine associations
-/// from kept registry model offers for models the PC lacks, each with source
-/// offer.
+/// from kept registry model offers for models this machine lacks, each with
+/// source offer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Family {
     pub family: ::std::string::String,
@@ -634,15 +656,14 @@ pub struct ResidentModel {
 /// profiles are what the host serves: those its registration declares, or its
 /// wire's default (every seeded profile for a host on this machine and
 /// openai-compatible, chat for another wire). declared_by names what registered
-/// the host: operator for a person's configuration, the product's name (ollama,
-/// lmstudio, docker-model-runner, foundry-local) for a host that product's own
-/// record declared, or default for a built-in address; it is omitted when
-/// unknown. A hosted host is a provider endpoint reached over the network by
-/// its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-/// abstraction.credentials entry the service applies to its listing and
-/// requests; the snapshot carries the name and never a header value. A listing
-/// the applier refuses reads up false with why credential:<outcome>:<name>. A
-/// host on this machine omits all three.
+/// the host: operator for a person's settings, the product's name for a host
+/// that product's own record declared, or default for a built-in address; it is
+/// omitted when unknown. A hosted server is a provider endpoint reached over
+/// the network by its wire kind, one of wire_kinds or <owner>/<name>@<n>.
+/// credential names the abstraction.credentials entry the service applies to
+/// its listing and requests; the snapshot carries the name and never a header
+/// value. A listing the applier refuses reads up false with why
+/// credential:<outcome>:<name>. A host on this machine omits all three.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostState {
     pub host: ::std::string::String,
@@ -661,6 +682,64 @@ pub struct HostState {
     pub availability_cause: ::std::option::Option<::std::string::String>,
     pub engines: ::std::vec::Vec<Engine>,
     pub residents: ::std::vec::Vec<ResidentModel>,
+}
+
+/// One place on this machine where a local server's own records say where it
+/// listens. The router reads it when it surveys hosts and never connects, runs
+/// a command or polls to find an address. os limits the probe to one GOOS
+/// value; empty applies everywhere. path is a file, with {home} for the
+/// account's home folder and {appdata} for its roaming application data folder;
+/// json_pointer names the address in that file as host:port or a URL. env names
+/// an environment variable of the person's session whose value is the address
+/// as host, host:port or a URL. port_pointer and host_pointer name a port and a
+/// listening interface in path; the address joins them with default_base's
+/// scheme, and an absent or unspecified interface reads as loopback.
+/// when_pointer and when_equals make the probe apply only when the value at
+/// when_pointer in path equals when_equals, a JSON literal. requires is a path
+/// that must exist. Every condition of one probe must hold. A probe with
+/// neither an address source nor a condition-only match yields nothing; a probe
+/// whose conditions hold but which names no address yields default_base.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostProbe {
+    pub os: ::std::string::String,
+    pub path: ::std::string::String,
+    pub json_pointer: ::std::string::String,
+    pub env: ::std::string::String,
+    pub port_pointer: ::std::string::String,
+    pub host_pointer: ::std::string::String,
+    pub when_pointer: ::std::string::String,
+    pub when_equals: ::std::string::String,
+    pub requires: ::std::string::String,
+}
+
+/// One kind of local server the router can reach. kind is its stable name and
+/// title its display name. wire is the protocol the router asks it for work
+/// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+/// the router reads its model list, loaded models and context windows through
+/// and asks it to load a model through: one of models_wires, or empty for the
+/// inference wire's own model list with no loaded state. default_base is the
+/// address its vendor documents. paths maps a profile to the request path that
+/// profile is served at below the base. speech_formats are the audio formats
+/// its speech path produces. probes are where its own records say where it
+/// listens, in order; the first that yields an address wins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostKind {
+    pub kind: ::std::string::String,
+    pub title: ::std::string::String,
+    pub wire: ::std::string::String,
+    pub default_base: ::std::string::String,
+    pub paths: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
+    pub speech_formats: ::std::vec::Vec<::std::string::String>,
+    pub probes: ::std::vec::Vec<HostProbe>,
+    pub models_wire: ::std::string::String,
+}
+
+/// The catalogue document host-kinds.json: the local server kinds the router
+/// reaches by data. Core ships one from its installer; engine packages and
+/// integrations add kinds through their declarations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HostKinds {
+    pub kinds: ::std::vec::Vec<HostKind>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1797,6 +1876,252 @@ fn enc_host_state(out: &mut ::std::vec::Vec<u8>, v: &HostState, depth: i32) {
     out.push(b'}');
 }
 
+fn enc_host_probe(out: &mut ::std::vec::Vec<u8>, v: &HostProbe, depth: i32) {
+    let n = v.os.len();
+    if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.path.len();
+    if n > 260 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.path.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.json_pointer.len();
+    if n > 96 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.json_pointer.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.env.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.env.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.port_pointer.len();
+    if n > 96 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.port_pointer.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.host_pointer.len();
+    if n > 96 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.host_pointer.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.when_pointer.len();
+    if n > 96 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.when_pointer.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.when_equals.len();
+    if n > 96 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.when_equals.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.requires.len();
+    if n > 260 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.requires.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    let mut first = true;
+    if !v.os.is_empty() {
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "os");
+        out.extend_from_slice(b": ");
+        esc(out, &v.os);
+    }
+    if !v.path.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "path");
+        out.extend_from_slice(b": ");
+        esc(out, &v.path);
+    }
+    if !v.json_pointer.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "json_pointer");
+        out.extend_from_slice(b": ");
+        esc(out, &v.json_pointer);
+    }
+    if !v.env.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "env");
+        out.extend_from_slice(b": ");
+        esc(out, &v.env);
+    }
+    if !v.port_pointer.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "port_pointer");
+        out.extend_from_slice(b": ");
+        esc(out, &v.port_pointer);
+    }
+    if !v.host_pointer.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "host_pointer");
+        out.extend_from_slice(b": ");
+        esc(out, &v.host_pointer);
+    }
+    if !v.when_pointer.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "when_pointer");
+        out.extend_from_slice(b": ");
+        esc(out, &v.when_pointer);
+    }
+    if !v.when_equals.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "when_equals");
+        out.extend_from_slice(b": ");
+        esc(out, &v.when_equals);
+    }
+    if !v.requires.is_empty() {
+        if !first {
+            out.push(b',');
+        }
+        first = false;
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "requires");
+        out.extend_from_slice(b": ");
+        esc(out, &v.requires);
+    }
+    if !first {
+        out.push(b'\n');
+        pad(out, depth);
+    }
+    out.push(b'}');
+}
+
+fn enc_host_kind(out: &mut ::std::vec::Vec<u8>, v: &HostKind, depth: i32) {
+    let n = v.kind.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.kind.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.title.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.title.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.wire.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.wire.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.default_base.len();
+    if n > 128 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.default_base.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.paths.len();
+    if n > 8 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.paths.keys() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.paths.values() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    for oa_element in v.paths.values() {
+    if oa_element.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    let n = v.speech_formats.len();
+    if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    for oa_element in v.speech_formats.iter() {
+    let n = oa_element.len();
+    if !(1..=16).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    }
+    let n = v.probes.len();
+    if n > 6 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.models_wire.len();
+    if n > 64 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.models_wire.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "kind");
+    out.extend_from_slice(b": ");
+    esc(out, &v.kind);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "title");
+    out.extend_from_slice(b": ");
+    esc(out, &v.title);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "wire");
+    out.extend_from_slice(b": ");
+    esc(out, &v.wire);
+    if !v.default_base.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "default_base");
+        out.extend_from_slice(b": ");
+        esc(out, &v.default_base);
+    }
+    if !v.paths.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "paths");
+        out.extend_from_slice(b": ");
+        strmap(out, &v.paths, depth + 1);
+    }
+    if !v.speech_formats.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "speech_formats");
+        out.extend_from_slice(b": ");
+        strs(out, &v.speech_formats, depth + 1);
+    }
+    if !v.probes.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "probes");
+        out.extend_from_slice(b": ");
+        enc_list(out, &v.probes, depth + 1, enc_host_probe);
+    }
+    if !v.models_wire.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "models_wire");
+        out.extend_from_slice(b": ");
+        esc(out, &v.models_wire);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_host_kinds(out: &mut ::std::vec::Vec<u8>, v: &HostKinds, depth: i32) {
+    let n = v.kinds.len();
+    if n > 16 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "kinds");
+    out.extend_from_slice(b": ");
+    enc_list(out, &v.kinds, depth + 1, enc_host_kind);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_ask(out: &mut ::std::vec::Vec<u8>, v: &Ask, depth: i32) {
     out.push(b'{');
     out.push(b'\n');
@@ -2703,6 +3028,47 @@ impl<'a> Reader<'a> {
         self.depth -= 1;
         Ok(())
     }
+}
+
+fn str_map(r: &mut Reader) -> ::std::result::Result<::std::collections::BTreeMap<::std::string::String, ::std::string::String>, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut out = ::std::collections::BTreeMap::new();
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let k = r.string()?;
+            if out.contains_key(&k) {
+                return r.refuse("duplicate_key");
+            }
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            let v = r.string()?;
+            out.insert(k, v);
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    Ok(out)
 }
 
 fn decode_list<T>(
@@ -4534,6 +4900,370 @@ fn decode_host_state(r: &mut Reader) -> ::std::result::Result<HostState, Refusal
         availability_cause: field_availability_cause,
         engines: field_engines,
         residents: field_residents,
+    })
+}
+
+fn decode_host_probe(r: &mut Reader) -> ::std::result::Result<HostProbe, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_os: ::std::string::String = ::std::default::Default::default();
+    let mut field_path: ::std::string::String = ::std::default::Default::default();
+    let mut field_json_pointer: ::std::string::String = ::std::default::Default::default();
+    let mut field_env: ::std::string::String = ::std::default::Default::default();
+    let mut field_port_pointer: ::std::string::String = ::std::default::Default::default();
+    let mut field_host_pointer: ::std::string::String = ::std::default::Default::default();
+    let mut field_when_pointer: ::std::string::String = ::std::default::Default::default();
+    let mut field_when_equals: ::std::string::String = ::std::default::Default::default();
+    let mut field_requires: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "os" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_os = r.string()?;
+                }
+                "path" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_path = r.string()?;
+                }
+                "json_pointer" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_json_pointer = r.string()?;
+                }
+                "env" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_env = r.string()?;
+                }
+                "port_pointer" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_port_pointer = r.string()?;
+                }
+                "host_pointer" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_host_pointer = r.string()?;
+                }
+                "when_pointer" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_when_pointer = r.string()?;
+                }
+                "when_equals" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_when_equals = r.string()?;
+                }
+                "requires" => {
+                    if seen & 256 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 256;
+                    field_requires = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    let n = field_os.len();
+    if n > 16 { return r.refuse("bad_value"); }
+    let n = field_path.len();
+    if n > 260 { return r.refuse("bad_value"); }
+    if field_path.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_json_pointer.len();
+    if n > 96 { return r.refuse("bad_value"); }
+    if field_json_pointer.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_env.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    if field_env.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_port_pointer.len();
+    if n > 96 { return r.refuse("bad_value"); }
+    if field_port_pointer.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_host_pointer.len();
+    if n > 96 { return r.refuse("bad_value"); }
+    if field_host_pointer.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_when_pointer.len();
+    if n > 96 { return r.refuse("bad_value"); }
+    if field_when_pointer.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_when_equals.len();
+    if n > 96 { return r.refuse("bad_value"); }
+    if field_when_equals.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_requires.len();
+    if n > 260 { return r.refuse("bad_value"); }
+    if field_requires.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(HostProbe {
+        os: field_os,
+        path: field_path,
+        json_pointer: field_json_pointer,
+        env: field_env,
+        port_pointer: field_port_pointer,
+        host_pointer: field_host_pointer,
+        when_pointer: field_when_pointer,
+        when_equals: field_when_equals,
+        requires: field_requires,
+    })
+}
+
+fn decode_host_kind(r: &mut Reader) -> ::std::result::Result<HostKind, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_kind: ::std::string::String = ::std::default::Default::default();
+    let mut field_title: ::std::string::String = ::std::default::Default::default();
+    let mut field_wire: ::std::string::String = ::std::default::Default::default();
+    let mut field_default_base: ::std::string::String = ::std::default::Default::default();
+    let mut field_paths: ::std::collections::BTreeMap<::std::string::String, ::std::string::String> = ::std::default::Default::default();
+    let mut field_speech_formats: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
+    let mut field_probes: ::std::vec::Vec<HostProbe> = ::std::default::Default::default();
+    let mut field_models_wire: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "kind" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_kind = r.string()?;
+                }
+                "title" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_title = r.string()?;
+                }
+                "wire" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_wire = r.string()?;
+                }
+                "default_base" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_default_base = r.string()?;
+                }
+                "paths" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_paths = str_map(r)?;
+                }
+                "speech_formats" => {
+                    if seen & 32 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 32;
+                    field_speech_formats = r.str_list()?;
+                }
+                "probes" => {
+                    if seen & 64 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 64;
+                    field_probes = decode_list(r, decode_host_probe)?;
+                }
+                "models_wire" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_models_wire = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_kind.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if field_kind.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_title.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    if field_title.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_wire.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    if field_wire.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_default_base.len();
+    if n > 128 { return r.refuse("bad_value"); }
+    if field_default_base.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_paths.len();
+    if n > 8 { return r.refuse("bad_value"); }
+    for oa_element in field_paths.keys() {
+    let n = oa_element.len();
+    if !(1..=64).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_paths.values() {
+    let n = oa_element.len();
+    if !(1..=128).contains(&n) { return r.refuse("bad_value"); }
+    }
+    for oa_element in field_paths.values() {
+    if oa_element.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    }
+    let n = field_speech_formats.len();
+    if n > 16 { return r.refuse("bad_value"); }
+    for oa_element in field_speech_formats.iter() {
+    let n = oa_element.len();
+    if !(1..=16).contains(&n) { return r.refuse("bad_value"); }
+    }
+    let n = field_probes.len();
+    if n > 6 { return r.refuse("bad_value"); }
+    let n = field_models_wire.len();
+    if n > 64 { return r.refuse("bad_value"); }
+    if field_models_wire.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(HostKind {
+        kind: field_kind,
+        title: field_title,
+        wire: field_wire,
+        default_base: field_default_base,
+        paths: field_paths,
+        speech_formats: field_speech_formats,
+        probes: field_probes,
+        models_wire: field_models_wire,
+    })
+}
+
+fn decode_host_kinds(r: &mut Reader) -> ::std::result::Result<HostKinds, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_kinds: ::std::vec::Vec<HostKind> = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "kinds" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_kinds = decode_list(r, decode_host_kind)?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    let n = field_kinds.len();
+    if n > 16 { return r.refuse("bad_value"); }
+    Ok(HostKinds {
+        kinds: field_kinds,
     })
 }
 
@@ -6855,6 +7585,60 @@ impl JsonRecord for HostState {
     }
 }
 
+impl JsonRecord for HostProbe {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_host_probe(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_host_probe(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for HostKind {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_host_kind(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_host_kind(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
+impl JsonRecord for HostKinds {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_host_kinds(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_host_kinds(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 impl JsonRecord for Ask {
     fn to_json(&self) -> ::std::vec::Vec<u8> {
         let mut out = ::std::vec::Vec::new();
@@ -7175,12 +7959,12 @@ pub trait Router {
     /// Wait up to wait_ms milliseconds for the request's Offer answer to differ
     /// from cursor, then answer it with its cursor. An empty cursor answers at
     /// once; fresh surveys the servers before the first reading only. The
-    /// router's own survey clock and declaration changes renew what a wait
+    /// router's own survey clock and registration changes renew what a wait
     /// reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is
     /// (ROUTE-A2); rules in ROUTE-D11.
     fn observe_offer(&self, request: OfferRequest, cursor: ::std::string::String, wait_ms: i64) -> ::std::result::Result<OfferObservation, Self::Error>;
     /// Wait up to wait_ms milliseconds for anything Hosts would answer
-    /// differently: the router's survey results and declaration and pairing
+    /// differently: the router's survey results and registration and pairing
     /// changes, the inputs ObserveOffer follows, and each routing decision,
     /// which Hosts answers in its asked audit (ROUTE-D17). It never starts a
     /// survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after

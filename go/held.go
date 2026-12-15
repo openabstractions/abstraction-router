@@ -1,6 +1,7 @@
 package router
 
 import (
+	"context"
 	"reflect"
 	"sort"
 	"strconv"
@@ -106,6 +107,17 @@ func (r *Router) SetHeldDemand(fn func()) {
 		return
 	}
 	r.heldDemand.Store(&fn)
+}
+
+// SetHeldRead installs fn, which a fresh Models read calls before its
+// survey: the inventory owner reads the stores again and calls SetHeld
+// before fn returns, or returns when ctx ends. A nil fn removes it.
+func (r *Router) SetHeldRead(fn func(context.Context)) {
+	if fn == nil {
+		r.heldRead.Store(nil)
+		return
+	}
+	r.heldRead.Store(&fn)
 }
 
 // provenance indexes the stores holding each family and each name match

@@ -264,6 +264,13 @@ func (r *Router) ObserveOffer(ctx context.Context, req Request, cursor string, w
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	if cursor != "" {
+		// A wait starts with a listing read: a running live-models server's
+		// current list renews the router before the wait parks.
+		if _, err := r.latest(r.listingRead(ctx), false, ""); err != nil {
+			return OfferReading{}, err
+		}
+	}
 	for {
 		scope := r.offerCursorScope(req)
 		if cursor != "" && !r.validOfferCursor(req, scope, cursor) {

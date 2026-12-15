@@ -3,6 +3,7 @@ package router
 import "testing"
 
 func TestSpeechURLAndFormatsRequireExplicitBackendSupport(t *testing.T) {
+	useCoreHostKinds(t)
 	tests := []struct {
 		name string
 		host *Host

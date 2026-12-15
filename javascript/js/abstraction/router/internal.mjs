@@ -81,6 +81,22 @@ function esc(out, s) {
   out.byte(0x22);
 }
 
+function strmap(out, m, depth) {
+  const keys = Object.keys(m).sort(byteLess);
+  if (keys.length === 0) { out.ascii("{}"); return; }
+  out.ascii("{\n");
+  for (let i = 0; i < keys.length; i++) {
+    pad(out, depth + 1);
+    esc(out, keys[i]);
+    out.ascii(": ");
+    esc(out, m[keys[i]]);
+    if (i + 1 < keys.length) out.byte(0x2c);
+    out.byte(0x0a);
+  }
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
 function writeList(out, v, depth, enc) {
   if (v.length === 0) { out.ascii("[]"); return; }
   out.ascii("[\n");
@@ -175,6 +191,8 @@ export const ServiceErrorCode = Object.freeze({
 });
 
 export const profiles = ["chat", "embed", "transcription", "speech", "image", "live", "video"];
+
+export const modelsWires = ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
 
 export const verdicts = ["resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"];
 
@@ -1039,6 +1057,212 @@ function writeHostState(out, v, depth) {
     out.ascii(": ");
     writeList(out, v.residents, depth + 1, writeResidentModel);
   }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeHostProbe(out, v, depth) {
+  { const n = ENC.encode(v.os).length; if (n > 16) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.path).length; if (n > 260) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.path)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.jsonPointer).length; if (n > 96) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.jsonPointer)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.env).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.env)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.portPointer).length; if (n > 96) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.portPointer)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.hostPointer).length; if (n > 96) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.hostPointer)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.whenPointer).length; if (n > 96) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.whenPointer)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.whenEquals).length; if (n > 96) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.whenEquals)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.requires).length; if (n > 260) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.requires)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  let first = true;
+  if (v.os !== "") {
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "os");
+    out.ascii(": ");
+    esc(out, v.os);
+  }
+  if (v.path !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "path");
+    out.ascii(": ");
+    esc(out, v.path);
+  }
+  if (v.jsonPointer !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "json_pointer");
+    out.ascii(": ");
+    esc(out, v.jsonPointer);
+  }
+  if (v.env !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "env");
+    out.ascii(": ");
+    esc(out, v.env);
+  }
+  if (v.portPointer !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "port_pointer");
+    out.ascii(": ");
+    esc(out, v.portPointer);
+  }
+  if (v.hostPointer !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "host_pointer");
+    out.ascii(": ");
+    esc(out, v.hostPointer);
+  }
+  if (v.whenPointer !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "when_pointer");
+    out.ascii(": ");
+    esc(out, v.whenPointer);
+  }
+  if (v.whenEquals !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "when_equals");
+    out.ascii(": ");
+    esc(out, v.whenEquals);
+  }
+  if (v.requires !== "") {
+    if (!first) out.byte(0x2c);
+    first = false;
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "requires");
+    out.ascii(": ");
+    esc(out, v.requires);
+  }
+  if (!first) { out.byte(0x0a); pad(out, depth); }
+  out.byte(0x7d);
+}
+
+function writeHostKind(out, v, depth) {
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.kind)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.wire).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw new Refusal("bad_value",0);
+  { const n = ENC.encode(v.defaultBase).length; if (n > 128) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.defaultBase)) throw new Refusal("bad_value",0);
+  { const n = Object.keys(v.paths).length; if (n > 8) throw new Refusal("bad_value",0); }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.keys(v.paths)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.values(v.paths)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw new Refusal("bad_value",0); }
+  } } }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.values(v.paths)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw new Refusal("bad_value",0);
+  } } }
+  { const n = v.speechFormats.length; if (n > 16) throw new Refusal("bad_value",0); }
+  if (Array.isArray(v.speechFormats)) { for (const oaElement of v.speechFormats) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw new Refusal("bad_value",0); }
+  } } }
+  { const n = v.probes.length; if (n > 6) throw new Refusal("bad_value",0); }
+  { const n = ENC.encode(v.modelsWire).length; if (n > 64) throw new Refusal("bad_value",0); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.modelsWire)) throw new Refusal("bad_value",0);
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kind");
+  out.ascii(": ");
+  esc(out, v.kind);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "title");
+  out.ascii(": ");
+  esc(out, v.title);
+  out.byte(0x2c);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "wire");
+  out.ascii(": ");
+  esc(out, v.wire);
+  if (v.defaultBase !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "default_base");
+    out.ascii(": ");
+    esc(out, v.defaultBase);
+  }
+  if (Object.keys(v.paths).length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "paths");
+    out.ascii(": ");
+    strmap(out, v.paths, depth + 1);
+  }
+  if (v.speechFormats.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "speech_formats");
+    out.ascii(": ");
+    strs(out, v.speechFormats, depth + 1);
+  }
+  if (v.probes.length !== 0) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "probes");
+    out.ascii(": ");
+    writeList(out, v.probes, depth + 1, writeHostProbe);
+  }
+  if (v.modelsWire !== "") {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "models_wire");
+    out.ascii(": ");
+    esc(out, v.modelsWire);
+  }
+  out.byte(0x0a);
+  pad(out, depth);
+  out.byte(0x7d);
+}
+
+function writeHostKinds(out, v, depth) {
+  { const n = v.kinds.length; if (n > 16) throw new Refusal("bad_value",0); }
+  out.byte(0x7b);
+  out.byte(0x0a);
+  pad(out, depth + 1);
+  esc(out, "kinds");
+  out.ascii(": ");
+  writeList(out, v.kinds, depth + 1, writeHostKind);
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2008,6 +2232,34 @@ class Reader {
   }
 }
 
+function strMap(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const out = Object.create(null);
+  r.ws();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const k = r.string();
+      if (k in out) throw r.refuse("duplicate_key");
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      out[k] = r.string();
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  return out;
+}
+
 function readList(r, elem) {
   if (r.at() !== 0x5b) throw r.refuse("wrong_type");
   r.enter();
@@ -2159,7 +2411,7 @@ export function newModelCapabilities() {
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
 // capabilities are this alias's own on its host, never merged with the same
-// family on another host. hosted is true for a name read from a hosted host's
+// family on another host. hosted is true for a name read from a hosted server's
 // model listing; such a name is never resident. profiles are what the host's
 // own model metadata says this name serves; empty when the host reports none,
 // and then its HostState profiles apply. held_in names the storage inventory
@@ -2191,14 +2443,13 @@ export function newComponent() {
   return { store: "", role: "", name: "" };
 }
 
-// The provider's selected program loading weights (vocabulary D12), identified
-// within its host and registration generation. Version is omitted when
-// unreported. Source is display provenance, never an executable path or
-// authority claim. binding is the engine's binding kind by its wire word and
-// binding_reason its recorded reason, projected from the provider's endpoint
-// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
-// the engine's Technical details; both are omitted when the provider declared
-// none.
+// The provider's selected program loading weights, identified within its host
+// and registration generation. Version is omitted when unreported. Source is
+// display provenance, never an executable path or authority claim. binding is
+// the engine's binding kind by its wire word and binding_reason its recorded
+// reason, projected from the provider's endpoint description
+// (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+// engine's Technical details; both are omitted when the provider declared none.
 export function newEngine() {
   return { id: "", name: "", version: "", source: "", binding: "", bindingReason: "" };
 }
@@ -2238,7 +2489,7 @@ export function newModelObject() {
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
 // never asked for. offered carries engine associations from kept registry model
-// offers for models the PC lacks, each with source offer.
+// offers for models this machine lacks, each with source offer.
 export function newFamily() {
   return { family: "", names: [], heldIn: [], familySource: "", components: [], title: "", objects: [], offered: [] };
 }
@@ -2271,17 +2522,56 @@ export function newResidentModel() {
 // profiles are what the host serves: those its registration declares, or its
 // wire's default (every seeded profile for a host on this machine and
 // openai-compatible, chat for another wire). declared_by names what registered
-// the host: operator for a person's configuration, the product's name (ollama,
-// lmstudio, docker-model-runner, foundry-local) for a host that product's own
-// record declared, or default for a built-in address; it is omitted when
-// unknown. A hosted host is a provider endpoint reached over the network by its
-// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-// abstraction.credentials entry the service applies to its listing and
-// requests; the snapshot carries the name and never a header value. A listing
-// the applier refuses reads up false with why credential:<outcome>:<name>. A
-// host on this machine omits all three.
+// the host: operator for a person's settings, the product's name for a host
+// that product's own record declared, or default for a built-in address; it is
+// omitted when unknown. A hosted server is a provider endpoint reached over the
+// network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential
+// names the abstraction.credentials entry the service applies to its listing
+// and requests; the snapshot carries the name and never a header value. A
+// listing the applier refuses reads up false with why
+// credential:<outcome>:<name>. A host on this machine omits all three.
 export function newHostState() {
   return { host: "", base: "", up: false, why: "", installed: 0n, resident: [], servable: false, hosted: false, wire: "", credential: "", declaredBy: "", profiles: [], domain: "", availabilityCause: null, engines: [], residents: [] };
+}
+
+// One place on this machine where a local server's own records say where it
+// listens. The router reads it when it surveys hosts and never connects, runs a
+// command or polls to find an address. os limits the probe to one GOOS value;
+// empty applies everywhere. path is a file, with {home} for the account's home
+// folder and {appdata} for its roaming application data folder; json_pointer
+// names the address in that file as host:port or a URL. env names an
+// environment variable of the person's session whose value is the address as
+// host, host:port or a URL. port_pointer and host_pointer name a port and a
+// listening interface in path; the address joins them with default_base's
+// scheme, and an absent or unspecified interface reads as loopback.
+// when_pointer and when_equals make the probe apply only when the value at
+// when_pointer in path equals when_equals, a JSON literal. requires is a path
+// that must exist. Every condition of one probe must hold. A probe with neither
+// an address source nor a condition-only match yields nothing; a probe whose
+// conditions hold but which names no address yields default_base.
+export function newHostProbe() {
+  return { os: "", path: "", jsonPointer: "", env: "", portPointer: "", hostPointer: "", whenPointer: "", whenEquals: "", requires: "" };
+}
+
+// One kind of local server the router can reach. kind is its stable name and
+// title its display name. wire is the protocol the router asks it for work
+// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+// the router reads its model list, loaded models and context windows through
+// and asks it to load a model through: one of models_wires, or empty for the
+// inference wire's own model list with no loaded state. default_base is the
+// address its vendor documents. paths maps a profile to the request path that
+// profile is served at below the base. speech_formats are the audio formats its
+// speech path produces. probes are where its own records say where it listens,
+// in order; the first that yields an address wins.
+export function newHostKind() {
+  return { kind: "", title: "", wire: "", defaultBase: "", paths: {}, speechFormats: [], probes: [], modelsWire: "" };
+}
+
+// The catalogue document host-kinds.json: the local server kinds the router
+// reaches by data. Core ships one from its installer; engine packages and
+// integrations add kinds through their declarations.
+export function newHostKinds() {
+  return { kinds: [] };
 }
 
 export function newAsk() {
@@ -3402,6 +3692,222 @@ function readHostState(r) {
   if (((seen & 127) >>> 0) !== 127) throw r.refuse("missing_field");
   { const n = v.engines.length; if (n > 64) throw r.refuse("bad_value"); }
   { const n = v.residents.length; if (n > 256) throw r.refuse("bad_value"); }
+  return v;
+}
+
+function readHostProbe(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newHostProbe();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "os") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.os = r.string();
+      } else if (key === "path") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.path = r.string();
+      } else if (key === "json_pointer") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.jsonPointer = r.string();
+      } else if (key === "env") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.env = r.string();
+      } else if (key === "port_pointer") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.portPointer = r.string();
+      } else if (key === "host_pointer") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.hostPointer = r.string();
+      } else if (key === "when_pointer") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.whenPointer = r.string();
+      } else if (key === "when_equals") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.whenEquals = r.string();
+      } else if (key === "requires") {
+        if (seen & 256) throw r.refuse("duplicate_field");
+        seen |= 256;
+        v.requires = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  { const n = ENC.encode(v.os).length; if (n > 16) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.path).length; if (n > 260) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.path)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.jsonPointer).length; if (n > 96) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.jsonPointer)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.env).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.env)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.portPointer).length; if (n > 96) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.portPointer)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.hostPointer).length; if (n > 96) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.hostPointer)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.whenPointer).length; if (n > 96) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.whenPointer)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.whenEquals).length; if (n > 96) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.whenEquals)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.requires).length; if (n > 260) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.requires)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readHostKind(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newHostKind();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kind") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kind = r.string();
+      } else if (key === "title") {
+        if (seen & 2) throw r.refuse("duplicate_field");
+        seen |= 2;
+        v.title = r.string();
+      } else if (key === "wire") {
+        if (seen & 4) throw r.refuse("duplicate_field");
+        seen |= 4;
+        v.wire = r.string();
+      } else if (key === "default_base") {
+        if (seen & 8) throw r.refuse("duplicate_field");
+        seen |= 8;
+        v.defaultBase = r.string();
+      } else if (key === "paths") {
+        if (seen & 16) throw r.refuse("duplicate_field");
+        seen |= 16;
+        v.paths = strMap(r);
+      } else if (key === "speech_formats") {
+        if (seen & 32) throw r.refuse("duplicate_field");
+        seen |= 32;
+        v.speechFormats = r.strList();
+      } else if (key === "probes") {
+        if (seen & 64) throw r.refuse("duplicate_field");
+        seen |= 64;
+        v.probes = readList(r, readHostProbe);
+      } else if (key === "models_wire") {
+        if (seen & 128) throw r.refuse("duplicate_field");
+        seen |= 128;
+        v.modelsWire = r.string();
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 7) >>> 0) !== 7) throw r.refuse("missing_field");
+  { const n = ENC.encode(v.kind).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.kind)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.title).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.title)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.wire).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.wire)) throw r.refuse("bad_value");
+  { const n = ENC.encode(v.defaultBase).length; if (n > 128) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.defaultBase)) throw r.refuse("bad_value");
+  { const n = Object.keys(v.paths).length; if (n > 8) throw r.refuse("bad_value"); }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.keys(v.paths)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 64) throw r.refuse("bad_value"); }
+  } } }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.values(v.paths)) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 128) throw r.refuse("bad_value"); }
+  } } }
+  if (v.paths && typeof v.paths === "object" && !Array.isArray(v.paths)) { for (const oaElement of Object.values(v.paths)) { if (typeof oaElement === "string") {
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(oaElement)) throw r.refuse("bad_value");
+  } } }
+  { const n = v.speechFormats.length; if (n > 16) throw r.refuse("bad_value"); }
+  if (Array.isArray(v.speechFormats)) { for (const oaElement of v.speechFormats) { if (typeof oaElement === "string") {
+  { const n = ENC.encode(oaElement).length; if (n < 1 || n > 16) throw r.refuse("bad_value"); }
+  } } }
+  { const n = v.probes.length; if (n > 6) throw r.refuse("bad_value"); }
+  { const n = ENC.encode(v.modelsWire).length; if (n > 64) throw r.refuse("bad_value"); }
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(v.modelsWire)) throw r.refuse("bad_value");
+  return v;
+}
+
+function readHostKinds(r) {
+  if (r.at() !== 0x7b) throw r.refuse("wrong_type");
+  r.enter();
+  r.pos++;
+  const v = newHostKinds();
+  let seen = 0;
+  r.ws();
+  const unknownKeys = new Set();
+  if (r.at() !== 0x7d) {
+    for (;;) {
+      r.ws();
+      if (r.at() !== 0x22) throw r.refuse("malformed");
+      const key = r.string();
+      r.ws();
+      if (r.at() !== 0x3a) throw r.refuse("malformed");
+      r.pos++;
+      r.ws();
+      if (key === "kinds") {
+        if (seen & 1) throw r.refuse("duplicate_field");
+        seen |= 1;
+        v.kinds = readList(r, readHostKind);
+      } else {
+        if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
+        unknownKeys.add(key);
+        r.skipValue();
+      }
+      r.ws();
+      if (r.at() !== 0x2c) break;
+      r.pos++;
+    }
+  }
+  if (r.at() !== 0x7d) throw r.refuse("malformed");
+  r.pos++;
+  r.depth--;
+  if (((seen & 1) >>> 0) !== 1) throw r.refuse("missing_field");
+  { const n = v.kinds.length; if (n > 16) throw r.refuse("bad_value"); }
   return v;
 }
 
@@ -4636,6 +5142,9 @@ const JSON_RECORDS = Object.freeze({
   ModelsSnapshot: [writeModelsSnapshot, readModelsSnapshot],
   ResidentModel: [writeResidentModel, readResidentModel],
   HostState: [writeHostState, readHostState],
+  HostProbe: [writeHostProbe, readHostProbe],
+  HostKind: [writeHostKind, readHostKind],
+  HostKinds: [writeHostKinds, readHostKinds],
   Ask: [writeAsk, readAsk],
   HostsSnapshot: [writeHostsSnapshot, readHostsSnapshot],
   Decision: [writeDecision, readDecision],
@@ -4746,6 +5255,9 @@ _serviceRecords["Family"] = [["family","string","never"],["names","list<Alias>",
 _serviceRecords["ModelsSnapshot"] = [["observation","Observation","never"],["models","list<Family>","never"],];
 _serviceRecords["ResidentModel"] = [["model","string","never"],["cards","list<string>","zero"],["bytes","i64","zero"],["lastUsed","string","zero"],["unloadAt","string","zero"],["loadedBy","string","zero"],["loadReason","string","zero"],];
 _serviceRecords["HostState"] = [["host","string","never"],["base","string","never"],["up","bool","never"],["why","string","never"],["installed","i64","never"],["resident","list<string>","never"],["servable","bool","never"],["hosted","bool","zero"],["wire","string","zero"],["credential","string","zero"],["declaredBy","string","zero"],["profiles","list<string>","zero"],["domain","string","zero"],["availabilityCause","string","absent"],["engines","list<Engine>","zero"],["residents","list<ResidentModel>","zero"],];
+_serviceRecords["HostProbe"] = [["os","string","zero"],["path","string","zero"],["jsonPointer","string","zero"],["env","string","zero"],["portPointer","string","zero"],["hostPointer","string","zero"],["whenPointer","string","zero"],["whenEquals","string","zero"],["requires","string","zero"],];
+_serviceRecords["HostKind"] = [["kind","string","never"],["title","string","never"],["wire","string","never"],["defaultBase","string","zero"],["paths","map<string,string>","zero"],["speechFormats","list<string>","zero"],["probes","list<HostProbe>","zero"],["modelsWire","string","zero"],];
+_serviceRecords["HostKinds"] = [["kinds","list<HostKind>","never"],];
 _serviceRecords["Ask"] = [["at","string","never"],["caller","string","never"],["user","string","never"],["model","string","never"],["family","string","never"],["verdict","string","never"],["host","string","never"],];
 _serviceRecords["HostsSnapshot"] = [["observation","Observation","never"],["hosts","list<HostState>","never"],["doubled","list<string>","never"],["asked","list<Ask>","never"],];
 _serviceRecords["Decision"] = [["asked","string","never"],["family","string","never"],["verdict","string","never"],["host","string","never"],["model","string","never"],["endpoint","string","never"],["installedOn","list<string>","never"],["authorised","HostAllowance","absent"],["withheld","list<string>","never"],["loads","i64","never"],["why","string","never"],];

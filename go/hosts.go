@@ -3,17 +3,15 @@ package router
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/openabstractions/abstraction-resource/go/instrument"
 )
 
 // A Host is a model runtime this machine already has. The router reads it and
@@ -53,6 +51,8 @@ type Host struct {
 	// serves for it (ScopeModels, ROUTE-D9); nil when the declaration names
 	// its models without profiles. It outranks the host's own metadata.
 	profileModels map[string][]string
+	// inventory is the owner's current model list (ReportInventory).
+	inventory func(ctx context.Context) ([]string, error)
 	// SupportedExtensions is the validated extension inventory of this exact
 	// provider registration, keyed by profile and extension key. An absent key
 	// means unsupported. It is set when a selected declaration becomes a host.
@@ -89,6 +89,9 @@ type Host struct {
 	// is no substitute for that window: an alias without a valid effective
 	// length makes its family's offered context unknown (ROUTE-D8).
 	windowAtLoad bool
+	// speechFormats are the audio formats a local kind's speech path
+	// produces, from its host kind; empty keeps the wire's own.
+	speechFormats []string
 	// loadedWindow is true for a server that reports the window a loaded
 	// model serves with (LoadedWindow): every windowAtLoad server, and LM
 	// Studio, whose cold models stay bounded by their maximum.
@@ -202,7 +205,7 @@ func (h *Host) TranscriptionURL() string {
 	if h.Wire == WireRemote || h.Wire == WireNative {
 		return "abstraction.inference/transcription@1"
 	}
-	if h.Wire == WireDeepgramPrerecorded || h.Name == "whispercpp" {
+	if h.Wire == WireDeepgramPrerecorded || h.Wire == WireWhisperInference {
 		return h.Base + h.Chat
 	}
 	api, ok := strings.CutSuffix(h.Chat, "/chat/completions")
@@ -221,7 +224,7 @@ func (h *Host) SpeechURL() string {
 	if h.Wire == WireRemote || h.Wire == WireNative {
 		return "abstraction.inference/speech@1"
 	}
-	if h.Wire == WireElevenLabsStream || h.Name == "piper" {
+	if h.Wire == WireElevenLabsStream || h.Wire == WirePiperHTTP {
 		return h.Base + h.Chat
 	}
 	api, ok := strings.CutSuffix(h.Chat, "/chat/completions")
@@ -239,10 +242,13 @@ func (h *Host) SupportsSpeechFormat(format string) bool {
 	if h.SpeechURL() == "" {
 		return false
 	}
+	if len(h.speechFormats) > 0 {
+		return has(h.speechFormats, format)
+	}
 	switch {
 	case h.Wire == WireRemote || h.Wire == WireNative:
 		return true
-	case h.Name == "piper":
+	case h.Wire == WirePiperHTTP:
 		return format == "wav"
 	case h.Wire == WireElevenLabsStream:
 		return format == "mp3" || format == "opus" || format == "pcm"
@@ -260,7 +266,7 @@ func (h *Host) ImageURL() string {
 	if h.Wire == WireRemote || h.Wire == WireNative || h.Wire == WireImageEngine {
 		return "abstraction.inference/image@1"
 	}
-	if h.Name == "comfyui" || h.Name == "swarmui" || h.Wire == WireStabilityV2Beta || h.Wire == WireFalQueue || h.Wire == WireReplicatePredictions {
+	if h.Name == "swarmui" || h.Wire == WireStabilityV2Beta || h.Wire == WireFalQueue || h.Wire == WireReplicatePredictions {
 		return h.Base + h.Chat
 	}
 	api, ok := strings.CutSuffix(h.Chat, "/chat/completions")
@@ -691,160 +697,54 @@ func Ollama(base string) *Host {
 		}}
 }
 
-// WhisperCPP is one explicitly configured whisper.cpp server. Its process
-// owns one model, addressed as whisper, and accepts WAV at /inference.
-func WhisperCPP(base string) *Host {
-	return &Host{Name: "whispercpp", Base: strings.TrimRight(base, "/"), Chat: "/inference", Profiles: []string{ProfileTranscription},
-		installed: func(context.Context, *Host) ([]string, error) { return []string{"whisper"}, nil },
-		resident:  func(context.Context, *Host) ([]string, error) { return []string{"whisper"}, nil }}
-}
+// Wire kinds of local speech servers: a WAV upload answered with text at the
+// host's /inference path, and text answered with WAV at its /synthesize path.
+const WireWhisperInference, WirePiperHTTP = "whispercpp-inference", "piper-http"
 
-// Piper is one explicitly configured official Piper HTTP server. It owns one
-// synthesis model and emits WAV from POST /synthesize.
-func Piper(base string) *Host {
-	return &Host{Name: "piper", Base: strings.TrimRight(base, "/"), Chat: "/synthesize", Profiles: []string{ProfileSpeech},
-		installed: func(context.Context, *Host) ([]string, error) { return []string{"piper"}, nil },
-		resident:  func(context.Context, *Host) ([]string, error) { return []string{"piper"}, nil }}
-}
+// WhisperCPP is one explicitly configured whisper.cpp server, built from
+// its host kind.
+func WhisperCPP(base string) *Host { return mustLocal("whispercpp", base) }
 
-// NewLocal selects the protocol adapter for an admitted local engine. The
-// optional callback supplies eligible names; protocol-specific use stays here.
-func NewLocal(kind, base string, aliases func(context.Context) ([]string, error)) (*Host, error) {
+// Piper is one explicitly configured official Piper HTTP server, built from
+// its host kind.
+func Piper(base string) *Host { return mustLocal("piper", base) }
+
+// ErrUnknownLocalKind is NewLocal's error for a kind the router builds no
+// host for, such as a kind an earlier release built.
+var ErrUnknownLocalKind = errors.New("inference: unknown local host kind")
+
+// NewLocal builds a host of an admitted local kind at base from the kind's
+// data: its inference wire and its models wire.
+func NewLocal(kind, base string) (*Host, error) {
 	var host *Host
-	switch kind {
-	case "lemonade":
-		host = Lemonade(base)
-	case "lmstudio":
-		host = LMStudio(base)
-	case "ollama":
-		host = Ollama(base)
-	case "docker-model-runner":
-		host = DockerModelRunner(base)
-	case "foundry-local":
-		host = FoundryLocal(base)
-	case "whispercpp":
-		host = WhisperCPP(base)
-	case "piper":
-		host = Piper(base)
-	case "comfyui":
-		host = ComfyUI(base, ComfyRecipeAliases(aliases))
-	case "swarmui":
+	if kind == "swarmui" {
 		host = SwarmUI(base)
-	default:
-		return nil, fmt.Errorf("inference: unknown local host kind %q", kind)
+	} else {
+		k, ok := HostKindNamed(kind)
+		if !ok {
+			return nil, fmt.Errorf("%w %q", ErrUnknownLocalKind, kind)
+		}
+		var err error
+		if host, err = hostFromKind(k, base); err != nil {
+			return nil, err
+		}
 	}
-	// A plain local declaration keeps its wire's default profile resolution.
-	// The existing recipe-alias composition retains its image profile.
-	if kind != "comfyui" || aliases == nil {
-		host.Profiles = nil
-	}
+	host.Profiles = nil
 	return host, nil
 }
 
-type comfyUIOptions struct {
-	recipeAliases func(context.Context) ([]string, error)
-}
-
-// ComfyUIOption configures the native composition of a ComfyUI host.
-type ComfyUIOption func(*comfyUIOptions)
-
-// ComfyRecipeAliases supplies already admitted, ready recipe aliases. The
-// composition callback owns recipe and component verification and is evaluated
-// on each listing with its deadline. Router retains only the returned names.
-func ComfyRecipeAliases(aliases func(context.Context) ([]string, error)) ComfyUIOption {
-	return func(o *comfyUIOptions) { o.recipeAliases = aliases }
-}
-
-// ComfyUI offers the stock checkpoint loader's names and composition-admitted
-// recipe aliases for images. Component files remain with held-asset inventory.
-// A checkpoint listing establishes the loader namespace, not byte completeness.
-func ComfyUI(base string, options ...ComfyUIOption) *Host {
-	var config comfyUIOptions
-	for _, option := range options {
-		if option != nil {
-			option(&config)
-		}
+// mustLocal is the host of a core kind, with the kind's own profiles. A
+// kind the catalogue does not hold gives a host that serves nothing.
+func mustLocal(kind, base string) *Host {
+	k, ok := HostKindNamed(kind)
+	if !ok {
+		return &Host{Name: kind, Base: strings.TrimRight(base, "/")}
 	}
-	return &Host{Name: "comfyui", Base: strings.TrimRight(base, "/"), Chat: "/prompt", Profiles: []string{ProfileImage},
-		installed: func(ctx context.Context, h *Host) ([]string, error) {
-			var folders []string
-			if err := fetchContext(ctx, h.Base+"/models", &folders); err != nil {
-				return nil, err
-			}
-			var out []string
-			if has(folders, "checkpoints") {
-				// /models/checkpoints and CheckpointLoaderSimple use the same
-				// folder-relative names, including any nested directory.
-				if err := fetchContext(ctx, h.Base+"/models/checkpoints", &out); err != nil {
-					return nil, err
-				}
-			}
-			if config.recipeAliases != nil {
-				aliases, err := config.recipeAliases(ctx)
-				if err != nil {
-					return nil, err
-				}
-				// Match the router's case-insensitive alias lookup while keeping
-				// the host loader's exact spelling in the returned names.
-				seen := make(map[string]bool, len(out)+len(aliases))
-				for _, name := range out {
-					seen[strings.ToLower(name)] = true
-				}
-				for _, alias := range aliases {
-					key := strings.ToLower(alias)
-					if strings.TrimSpace(alias) == "" || seen[key] {
-						return nil, fmt.Errorf("invalid or duplicate ComfyUI recipe alias")
-					}
-					seen[key] = true
-					out = append(out, alias)
-				}
-			}
-			sort.Strings(out)
-			return out, nil
-		},
-		resident: comfyResident}
-}
-
-// comfySystemStats is the shape of GET /system_stats (ComfyUI's own
-// server.py, routes.get("/system_stats")): one entry per torch device it
-// enumerates, primary device first, with vram_total and vram_free in bytes.
-// No stock route names the checkpoint behind a hold — /system_stats reports
-// devices, not weights, and neither does /prompt or /queue — so a render
-// underway is a hold with an amount and no name to give it.
-type comfySystemStats struct {
-	Devices []struct {
-		VRAMTotal int64 `json:"vram_total"`
-		VRAMFree  int64 `json:"vram_free"`
-	} `json:"devices"`
-}
-
-// comfyResident sums vram_total-vram_free over every device /system_stats
-// reports and reads that as ComfyUI's hold, the way the instrument reads a
-// process (research/resources/COMFY-CARD-2026-09-22.md section 1: the same
-// figure a render's own weights and allocator cache show up as). Below
-// instrument.Threshold the reading is the machine's own idle baseline, the
-// same floor the instrument applies to every other process, and reporting it
-// here would list ComfyUI as holding a model every time it is merely up. At
-// or above it, resident carries one entry, named loaded since no route gives the
-// checkpoint a name, with the amount /system_stats measured: the one figure
-// this host's reading actually carries, unlike LM Studio's and Ollama's own
-// resident model lists (CONTRACT.md RES-T3 is about those; this reading has
-// no model name to report in its place).
-func comfyResident(ctx context.Context, h *Host) ([]string, error) {
-	var stats comfySystemStats
-	if err := fetchContext(ctx, h.Base+"/system_stats", &stats); err != nil {
-		return nil, err
+	h, err := hostFromKind(k, base)
+	if err != nil {
+		return &Host{Name: kind, Base: strings.TrimRight(base, "/")}
 	}
-	var held int64
-	for _, d := range stats.Devices {
-		if used := d.VRAMTotal - d.VRAMFree; used > 0 {
-			held += used
-		}
-	}
-	if held < instrument.Threshold {
-		return nil, nil
-	}
-	return []string{fmt.Sprintf("loaded@%d", held)}, nil
+	return h
 }
 
 // SwarmUI is one local generation host using its documented T2I API.
@@ -903,18 +803,76 @@ func OpenAICompatible(name, base, api string, models []string) *Host {
 
 // DockerModelRunner is Docker Model Runner on its host TCP port; its
 // OpenAI-compatible API is under /engines/v1.
-func DockerModelRunner(base string) *Host {
-	return openAILocal("docker-model-runner", base, "/engines/v1")
-}
+func DockerModelRunner(base string) *Host { return mustLocal("docker-model-runner", base) }
 
 // FoundryLocal is Microsoft Foundry Local at the address its service reports;
 // its OpenAI-compatible API is under /v1.
-func FoundryLocal(base string) *Host {
-	return openAILocal("foundry-local", base, "/v1")
-}
+func FoundryLocal(base string) *Host { return mustLocal("foundry-local", base) }
 
 // Installed returns no implicit hosts. A documented default address provides
 // no evidence that its product is installed or configured on this machine.
 // Deprecated: use Declared with explicit product records, or pass explicitly
 // configured hosts to New.
 func Installed() []*Host { return nil }
+
+// Models wires: the vendor APIs a local host's model list, loaded models and
+// loads are read through, beside its inference wire (router.thrift
+// models_wires).
+const (
+	ModelsWireOllama   = "ollama-api"
+	ModelsWireLemonade = "lemonade-api-v1"
+	ModelsWireLMStudio = "lmstudio-rest-v0"
+)
+
+// hostFromKind builds a host of kind at base: its inference wire chooses how
+// requests go, and its models wire how its models are read.
+func hostFromKind(kind HostKind, base string) (*Host, error) {
+	base = strings.TrimRight(base, "/")
+	var h *Host
+	switch kind.ModelsWire {
+	case ModelsWireOllama:
+		h = Ollama(base)
+	case ModelsWireLemonade:
+		h = Lemonade(base)
+	case ModelsWireLMStudio:
+		h = LMStudio(base)
+	case "":
+	default:
+		return nil, fmt.Errorf("%w %q: models wire %q", ErrUnknownLocalKind, kind.Kind, kind.ModelsWire)
+	}
+	switch kind.Wire {
+	case WireOpenAICompatible:
+		chat := kind.Paths[ProfileChat]
+		if chat == "" {
+			chat = "/v1/chat/completions"
+		}
+		if h == nil {
+			api, _ := strings.CutSuffix(chat, "/chat/completions")
+			h = openAILocal(kind.Kind, base, api)
+		}
+		h.Chat = chat
+	case WireWhisperInference:
+		h = fixedModelHost(base, "whisper", ProfileTranscription, kind.Paths[ProfileTranscription])
+	case WirePiperHTTP:
+		h = fixedModelHost(base, "piper", ProfileSpeech, kind.Paths[ProfileSpeech])
+	case "swarmui":
+		// SwarmUI's T2I API, until its kind leaves core with ComfyUI's.
+		h = SwarmUI(base)
+	default:
+		return nil, fmt.Errorf("%w %q: wire %q", ErrUnknownLocalKind, kind.Kind, kind.Wire)
+	}
+	h.Name, h.Base, h.Wire = kind.Kind, base, kind.Wire
+	if h.Wire == WireOpenAICompatible {
+		h.Wire = ""
+	}
+	h.speechFormats = slices.Clone(kind.SpeechFormats)
+	return h, nil
+}
+
+// fixedModelHost is a server whose process owns one model, served for one
+// profile at path.
+func fixedModelHost(base, model, profile, path string) *Host {
+	return &Host{Base: base, Chat: path, Profiles: []string{profile},
+		installed: func(context.Context, *Host) ([]string, error) { return []string{model}, nil },
+		resident:  func(context.Context, *Host) ([]string, error) { return []string{model}, nil }}
+}

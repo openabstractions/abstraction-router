@@ -24,7 +24,6 @@ func liveHosts(t *testing.T) []*Host {
 		{"ROUTER_LIVE_LEMONADE_BASE", Lemonade},
 		{"ROUTER_LIVE_LMSTUDIO_BASE", LMStudio},
 		{"ROUTER_LIVE_OLLAMA_BASE", Ollama},
-		{"ROUTER_LIVE_COMFYUI_BASE", func(base string) *Host { return ComfyUI(base) }},
 	} {
 		if base := os.Getenv(item.variable); base != "" {
 			hosts = append(hosts, item.makeHost(base))

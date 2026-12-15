@@ -1,8 +1,6 @@
 package router
 
 import (
-	"context"
-	"errors"
 	"io/fs"
 	"net"
 	"net/http"
@@ -12,17 +10,19 @@ import (
 	"testing"
 )
 
-// fixture is a machine made of files, variables and command output only.
+// fixture is a machine made of files and variables only.
 type fixture struct {
 	files  map[string]string
 	env    map[string]string
-	status string
 	logged []string
-	ran    []string
 }
 
 func (f *fixture) probeEnv(goos string) ProbeEnv {
-	return ProbeEnv{GOOS: goos, Home: "/home/person", AppData: `C:\Users\person\AppData\Roaming`,
+	home := "/home/person"
+	if goos == "windows" {
+		home = `C:\Users\person`
+	}
+	return ProbeEnv{GOOS: goos, Home: home, AppData: `C:\Users\person\AppData\Roaming`,
 		Getenv: func(name string) string { return f.env[name] },
 		ReadFile: func(path string) ([]byte, error) {
 			body, ok := f.files[path]
@@ -35,84 +35,65 @@ func (f *fixture) probeEnv(goos string) ProbeEnv {
 			return []byte(body), nil
 		},
 		Stat: func(path string) bool { _, ok := f.files[path]; return ok },
-		Status: func(_ context.Context, program string, args ...string) ([]byte, error) {
-			f.ran = append(f.ran, program+" "+strings.Join(args, " "))
-			if f.status == "" {
-				return nil, errors.New("executable file not found")
-			}
-			return []byte(f.status), nil
-		},
-		Log: func(product, reason string) { f.logged = append(f.logged, product+": "+reason) }}
+		Log:  func(product, reason string) { f.logged = append(f.logged, product+": "+reason) }}
 }
 
-// Each product's fixture record yields the base the product recorded.
-func TestEachProductRecordYieldsItsBase(t *testing.T) {
+// declaredBase is the address Probe gives kind, and its source.
+func declaredBase(env ProbeEnv, kind string) Declaration {
+	for _, d := range Probe(env) {
+		if d.Product == kind {
+			return d
+		}
+	}
+	return Declaration{}
+}
+
+// Core's kinds read each server's record from data: an Ollama env probe,
+// an LM Studio port and interface pair, and a Docker switch or plugin.
+func TestCoreProbesReadEachRecordFromData(t *testing.T) {
+	useCoreHostKinds(t)
 	for _, c := range []struct {
-		name  string
-		goos  string
-		f     fixture
-		probe func(ProbeEnv) (Declaration, bool)
-		base  string
+		name, goos, kind string
+		f                fixture
+		base             string
 	}{
-		{"ollama host and port", "linux", fixture{env: map[string]string{"OLLAMA_HOST": "127.0.0.1:11500"}}, wrap(ProbeOllama), "http://127.0.0.1:11500"},
-		{"ollama bind all", "linux", fixture{env: map[string]string{"OLLAMA_HOST": "0.0.0.0"}}, wrap(ProbeOllama), "http://127.0.0.1:11434"},
-		{"ollama scheme without port", "linux", fixture{env: map[string]string{"OLLAMA_HOST": "https://models.lan"}}, wrap(ProbeOllama), "https://models.lan:443"},
-		{"ollama ipv6 unspecified", "linux", fixture{env: map[string]string{"OLLAMA_HOST": "[::]:9000"}}, wrap(ProbeOllama), "http://[::1]:9000"},
-		{"lm studio new layout", "linux", fixture{files: map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":41343,"networkInterface":"0.0.0.0","cors":false}`}}, wrap(ProbeLMStudio), "http://127.0.0.1:41343"},
-		{"lm studio old layout", "darwin", fixture{files: map[string]string{"/home/person/.cache/lm-studio/.internal/http-server-config.json": `{"port":2345}`}}, wrap(ProbeLMStudio), "http://127.0.0.1:2345"},
-		{"lm studio windows", "windows", fixture{files: map[string]string{`/home/person\.lmstudio\.internal\http-server-config.json`: `{"port":1300,"networkInterface":"127.0.0.1"}`}}, wrap(ProbeLMStudio), "http://127.0.0.1:1300"},
-		{"docker desktop windows", "windows", fixture{files: map[string]string{`C:\Users\person\AppData\Roaming\Docker\settings-store.json`: `{"EnableDockerAI":true,"EnableInference":true,"EnableInferenceTCP":true}`}}, ProbeDockerModelRunner, "http://127.0.0.1:12434"},
-		{"docker desktop macos", "darwin", fixture{files: map[string]string{"/home/person/Library/Group Containers/group.com.docker/settings-store.json": `{"EnableInferenceTCP":true}`}}, ProbeDockerModelRunner, "http://127.0.0.1:12434"},
-		{"docker engine plugin", "linux", fixture{files: map[string]string{"/usr/libexec/docker/cli-plugins/docker-model": ""}}, ProbeDockerModelRunner, "http://127.0.0.1:12434"},
-		{"foundry local", "windows", fixture{status: "🟢 Model management service is running on http://127.0.0.1:52403/openai/status\n"}, ProbeFoundryLocal, "http://127.0.0.1:52403"},
-		{"foundry local by name", "darwin", fixture{status: "🟢 Model management service is running on http://localhost:50270/openai/status\n"}, ProbeFoundryLocal, "http://127.0.0.1:50270"},
+		{"ollama host and port", "linux", "ollama", fixture{env: map[string]string{"OLLAMA_HOST": "127.0.0.1:11500"}}, "http://127.0.0.1:11500"},
+		{"ollama bind all", "linux", "ollama", fixture{env: map[string]string{"OLLAMA_HOST": "0.0.0.0"}}, "http://127.0.0.1:11434"},
+		{"ollama ipv6 unspecified", "linux", "ollama", fixture{env: map[string]string{"OLLAMA_HOST": "[::]:9000"}}, "http://[::1]:9000"},
+		{"lm studio new layout", "linux", "lmstudio", fixture{files: map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":41343,"networkInterface":"0.0.0.0","cors":false}`}}, "http://127.0.0.1:41343"},
+		{"lm studio old layout", "darwin", "lmstudio", fixture{files: map[string]string{"/home/person/.cache/lm-studio/.internal/http-server-config.json": `{"port":2345}`}}, "http://127.0.0.1:2345"},
+		{"lm studio windows", "windows", "lmstudio", fixture{files: map[string]string{`C:\Users\person\.lmstudio\.internal\http-server-config.json`: `{"port":1300,"networkInterface":"127.0.0.1"}`}}, "http://127.0.0.1:1300"},
+		{"docker desktop windows", "windows", "docker-model-runner", fixture{files: map[string]string{`C:\Users\person\AppData\Roaming\Docker\settings-store.json`: `{"EnableInferenceTCP":true}`}}, "http://127.0.0.1:12434"},
+		{"docker desktop macos", "darwin", "docker-model-runner", fixture{files: map[string]string{"/home/person/Library/Group Containers/group.com.docker/settings-store.json": `{"EnableInferenceTCP":true}`}}, "http://127.0.0.1:12434"},
+		{"docker engine plugin", "linux", "docker-model-runner", fixture{files: map[string]string{"/usr/libexec/docker/cli-plugins/docker-model": ""}}, "http://127.0.0.1:12434"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			d, ok := c.probe(c.f.probeEnv(c.goos))
-			if !ok || d.Base != c.base || d.Source == "default" || d.Reason != "" || len(c.f.logged) != 0 {
-				t.Fatalf("declaration %+v declared %v, logged %v; want %s", d, ok, c.f.logged, c.base)
+			d := declaredBase(c.f.probeEnv(c.goos), c.kind)
+			if d.Base != c.base || d.Source == "default" || d.Source == "" || len(c.f.logged) != 0 {
+				t.Fatalf("declaration %+v, logged %v; want %s", d, c.f.logged, c.base)
 			}
 		})
 	}
 }
 
-func wrap(probe func(ProbeEnv) Declaration) func(ProbeEnv) (Declaration, bool) {
-	return func(env ProbeEnv) (Declaration, bool) { return probe(env), true }
-}
-
-// A missing record yields the product's documented default, or no host for a
-// product that serves no host port unless its record says so.
-func TestAMissingRecordYieldsTheDefault(t *testing.T) {
+// A missing, switched-off or malformed record declares no host; a malformed
+// one logs why.
+func TestNoRecordDeclaresNoHost(t *testing.T) {
+	useCoreHostKinds(t)
 	f := &fixture{}
-	env := f.probeEnv("linux")
-	if d := ProbeOllama(env); d.Base != OllamaDefaultBase || d.Source != "default" || d.Reason != "" {
-		t.Fatalf("ollama %+v", d)
+	if hosts := Declared(f.probeEnv("linux")); len(hosts) != 0 || len(f.logged) != 0 {
+		t.Fatalf("declared %+v, logged %v", hosts, f.logged)
 	}
-	if d := ProbeLMStudio(env); d.Base != LMStudioDefaultBase || d.Source != "default" || d.Reason != "" {
-		t.Fatalf("lm studio %+v", d)
+	f.files = map[string]string{`C:\Users\person\AppData\Roaming\Docker\settings-store.json`: `{"EnableInferenceTCP":false}`}
+	if hosts := Declared(f.probeEnv("windows")); len(hosts) != 0 {
+		t.Fatalf("host-side TCP off still declared %+v", hosts)
 	}
-	if d, ok := ProbeDockerModelRunner(env); ok {
-		t.Fatalf("docker model runner declared without a record: %+v", d)
+	f.files = map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":0}`}
+	f.env = map[string]string{"OLLAMA_HOST": "127.0.0.1:99999"}
+	if hosts := Declared(f.probeEnv("linux")); len(hosts) != 0 || len(f.logged) != 2 {
+		t.Fatalf("declared %+v, logged %v", hosts, f.logged)
 	}
-	if d, ok := ProbeFoundryLocal(env); ok || len(f.ran) != 1 || f.ran[0] != "foundry service status" {
-		t.Fatalf("foundry local declared %+v %v; ran %v", d, ok, f.ran)
-	}
-	f.files = map[string]string{`C:\Users\person\AppData\Roaming\Docker\settings-store.json`: `{"EnableDockerAI":true,"EnableInferenceTCP":false}`}
-	if d, ok := ProbeDockerModelRunner(f.probeEnv("windows")); ok {
-		t.Fatalf("host-side TCP off still declared %+v", d)
-	}
-	f.status = "🔴 Model management service is not running!\n"
-	if d, ok := ProbeFoundryLocal(f.probeEnv("windows")); ok {
-		t.Fatalf("a stopped Foundry Local declared %+v", d)
-	}
-	if len(f.logged) != 0 {
-		t.Fatalf("absent records logged %v", f.logged)
-	}
-	// A machine whose products recorded nothing declares no host: the
-	// documented defaults provide no installation evidence.
-	if hosts := Declared(f.probeEnv("linux")); len(hosts) != 0 {
-		t.Fatalf("declared hosts without a record %+v", hosts)
-	}
+	f.logged = nil
 	f.env = map[string]string{"OLLAMA_HOST": "127.0.0.1:9999"}
 	f.files = map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":4321}`}
 	var names []string
@@ -122,46 +103,13 @@ func TestAMissingRecordYieldsTheDefault(t *testing.T) {
 	if strings.Join(names, " ") != "lmstudio=http://127.0.0.1:4321/lmstudio ollama=http://127.0.0.1:9999/ollama" {
 		t.Fatalf("declared hosts %v", names)
 	}
-	// Default endpoint knowledge cannot create an installed host.
-	if hosts := Installed(); len(hosts) != 0 {
-		t.Fatalf("implicit installed hosts %+v", hosts)
-	}
-	// A product record is transient input; removing it leaves no registration.
-	f.env, f.files = nil, nil
-	if hosts := Declared(f.probeEnv("linux")); len(hosts) != 0 {
-		t.Fatalf("product hosts survived record removal %+v", hosts)
-	}
-}
-
-// A malformed record yields the default and a logged reason.
-func TestAMalformedRecordYieldsTheDefaultAndAReason(t *testing.T) {
-	for _, c := range []struct {
-		name  string
-		f     fixture
-		probe func(ProbeEnv) (Declaration, bool)
-		base  string
-	}{
-		{"ollama port", fixture{env: map[string]string{"OLLAMA_HOST": "127.0.0.1:99999"}}, wrap(ProbeOllama), OllamaDefaultBase},
-		{"ollama scheme", fixture{env: map[string]string{"OLLAMA_HOST": "ftp://127.0.0.1:1"}}, wrap(ProbeOllama), OllamaDefaultBase},
-		{"lm studio json", fixture{files: map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":`}}, wrap(ProbeLMStudio), LMStudioDefaultBase},
-		{"lm studio port", fixture{files: map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `{"port":0}`}}, wrap(ProbeLMStudio), LMStudioDefaultBase},
-		{"lm studio unreadable", fixture{files: map[string]string{"/home/person/.lmstudio/.internal/http-server-config.json": `<denied>`}}, wrap(ProbeLMStudio), LMStudioDefaultBase},
-		{"docker settings", fixture{files: map[string]string{"/home/person/.docker/desktop/settings-store.json": `[`}}, ProbeDockerModelRunner, ""},
-		{"foundry output", fixture{status: "Model management service is running on http://10.0.0.5:5273/openai/status"}, ProbeFoundryLocal, ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			d, ok := c.probe(c.f.probeEnv("linux"))
-			if c.base == "" && ok || c.base != "" && d.Base != c.base || d.Reason == "" || len(c.f.logged) != 1 || !strings.Contains(c.f.logged[0], d.Reason) {
-				t.Fatalf("declaration %+v declared %v, logged %v", d, ok, c.f.logged)
-			}
-		})
-	}
 }
 
 // Probing opens no connection, and a router over the declared hosts surveys
 // only the addresses the products recorded: a server on a port nobody
 // recorded sees nothing.
 func TestNothingOpensAPortTheProductDidNotRecord(t *testing.T) {
+	useCoreHostKinds(t)
 	var recorded, unrecorded atomic.Int64
 	count := func(n *atomic.Int64) *httptest.Server {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -195,13 +143,14 @@ func TestNothingOpensAPortTheProductDidNotRecord(t *testing.T) {
 
 // A declared host lists its declared_by through the router's host states.
 func TestHostsCarryDeclaredBy(t *testing.T) {
+	useCoreHostKinds(t)
 	base := serve(t, map[string]string{"/engines/v1/models": `{"data":[{"id":"ai/smollm2"}]}`})
 	h := DockerModelRunner(base)
-	h.DeclaredBy = DeclaredByDockerModelRunner
+	h.DeclaredBy = "docker-model-runner"
 	r := New(h)
 	r.Survey()
 	states, _, _, _, _ := r.Residency(false)
-	if len(states) != 1 || states[0].DeclaredBy != DeclaredByDockerModelRunner || !states[0].Up || states[0].Installed != 1 {
+	if len(states) != 1 || states[0].DeclaredBy != "docker-model-runner" || !states[0].Up || states[0].Installed != 1 {
 		t.Fatalf("states %+v", states)
 	}
 	if d, _ := r.Route(Request{Model: "ai/smollm2"}); d.Verdict != WouldLoad || d.Endpoint != "" {

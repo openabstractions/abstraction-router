@@ -11,7 +11,7 @@ interface FrameTransport {
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
 // capabilities are this alias's own on its host, never merged with the same
-// family on another host. hosted is true for a name read from a hosted host's
+// family on another host. hosted is true for a name read from a hosted server's
 // model listing; such a name is never resident. profiles are what the host's
 // own model metadata says this name serves; empty when the host reports none,
 // and then its HostState profiles apply. held_in names the storage inventory
@@ -99,14 +99,13 @@ export declare class DispatchError extends Error {
   code: string;
 }
 
-// The provider's selected program loading weights (vocabulary D12), identified
-// within its host and registration generation. Version is omitted when
-// unreported. Source is display provenance, never an executable path or
-// authority claim. binding is the engine's binding kind by its wire word and
-// binding_reason its recorded reason, projected from the provider's endpoint
-// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
-// the engine's Technical details; both are omitted when the provider declared
-// none.
+// The provider's selected program loading weights, identified within its host
+// and registration generation. Version is omitted when unreported. Source is
+// display provenance, never an executable path or authority claim. binding is
+// the engine's binding kind by its wire word and binding_reason its recorded
+// reason, projected from the provider's endpoint description
+// (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+// engine's Technical details; both are omitted when the provider declared none.
 export interface Engine {
   id: string;
   name: string;
@@ -136,7 +135,7 @@ export declare const EngineCause: Readonly<{ Bound: "bound"; SourceOnly: "source
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
 // never asked for. offered carries engine associations from kept registry model
-// offers for models the PC lacks, each with source offer.
+// offers for models this machine lacks, each with source offer.
 export interface Family {
   family: string;
   names: Alias[];
@@ -152,6 +151,61 @@ export interface HostAllowance {
   hosts: string[];
 }
 
+// One kind of local server the router can reach. kind is its stable name and
+// title its display name. wire is the protocol the router asks it for work
+// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+// the router reads its model list, loaded models and context windows through
+// and asks it to load a model through: one of models_wires, or empty for the
+// inference wire's own model list with no loaded state. default_base is the
+// address its vendor documents. paths maps a profile to the request path that
+// profile is served at below the base. speech_formats are the audio formats its
+// speech path produces. probes are where its own records say where it listens,
+// in order; the first that yields an address wins.
+export interface HostKind {
+  kind: string;
+  title: string;
+  wire: string;
+  defaultBase: string;
+  paths: { [key: string]: string };
+  speechFormats: string[];
+  probes: HostProbe[];
+  modelsWire: string;
+}
+
+// The catalogue document host-kinds.json: the local server kinds the router
+// reaches by data. Core ships one from its installer; engine packages and
+// integrations add kinds through their declarations.
+export interface HostKinds {
+  kinds: HostKind[];
+}
+
+// One place on this machine where a local server's own records say where it
+// listens. The router reads it when it surveys hosts and never connects, runs a
+// command or polls to find an address. os limits the probe to one GOOS value;
+// empty applies everywhere. path is a file, with {home} for the account's home
+// folder and {appdata} for its roaming application data folder; json_pointer
+// names the address in that file as host:port or a URL. env names an
+// environment variable of the person's session whose value is the address as
+// host, host:port or a URL. port_pointer and host_pointer name a port and a
+// listening interface in path; the address joins them with default_base's
+// scheme, and an absent or unspecified interface reads as loopback.
+// when_pointer and when_equals make the probe apply only when the value at
+// when_pointer in path equals when_equals, a JSON literal. requires is a path
+// that must exist. Every condition of one probe must hold. A probe with neither
+// an address source nor a condition-only match yields nothing; a probe whose
+// conditions hold but which names no address yields default_base.
+export interface HostProbe {
+  os: string;
+  path: string;
+  jsonPointer: string;
+  env: string;
+  portPointer: string;
+  hostPointer: string;
+  whenPointer: string;
+  whenEquals: string;
+  requires: string;
+}
+
 // residents details each resident model its host reports facts for: its cards,
 // size, last use and unload time. domain names the remote runtime a host
 // belongs to: an oa-remote@1 host lists itself, and each host that runtime
@@ -160,15 +214,14 @@ export interface HostAllowance {
 // profiles are what the host serves: those its registration declares, or its
 // wire's default (every seeded profile for a host on this machine and
 // openai-compatible, chat for another wire). declared_by names what registered
-// the host: operator for a person's configuration, the product's name (ollama,
-// lmstudio, docker-model-runner, foundry-local) for a host that product's own
-// record declared, or default for a built-in address; it is omitted when
-// unknown. A hosted host is a provider endpoint reached over the network by its
-// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-// abstraction.credentials entry the service applies to its listing and
-// requests; the snapshot carries the name and never a header value. A listing
-// the applier refuses reads up false with why credential:<outcome>:<name>. A
-// host on this machine omits all three.
+// the host: operator for a person's settings, the product's name for a host
+// that product's own record declared, or default for a built-in address; it is
+// omitted when unknown. A hosted server is a provider endpoint reached over the
+// network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential
+// names the abstraction.credentials entry the service applies to its listing
+// and requests; the snapshot carries the name and never a header value. A
+// listing the applier refuses reads up false with why
+// credential:<outcome>:<name>. A host on this machine omits all three.
 export interface HostState {
   host: string;
   base: string;
@@ -226,6 +279,9 @@ export interface JsonRecords {
   ModelsSnapshot: ModelsSnapshot;
   ResidentModel: ResidentModel;
   HostState: HostState;
+  HostProbe: HostProbe;
+  HostKind: HostKind;
+  HostKinds: HostKinds;
   Ask: Ask;
   HostsSnapshot: HostsSnapshot;
   Decision: Decision;
@@ -451,9 +507,9 @@ export declare class RouterClient {
   pick(request: PickRequest): Promise<PickResult>;
   /** List the families a caller may ask for a profile, one name each and the conservative context, after the request's placement and answer reserve. Gated by abstraction.router/inventory.read. */
   offer(request: OfferRequest): Promise<OfferSnapshot>;
-  /** Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and declaration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11. */
+  /** Wait up to wait_ms milliseconds for the request's Offer answer to differ from cursor, then answer it with its cursor. An empty cursor answers at once; fresh surveys the servers before the first reading only. The router's own survey clock and registration changes renew what a wait reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is (ROUTE-A2); rules in ROUTE-D11. */
   observeOffer(request: OfferRequest, cursor: string, waitMs: bigint): Promise<OfferObservation>;
-  /** Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and declaration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method. */
+  /** Wait up to wait_ms milliseconds for anything Hosts would answer differently: the router's survey results and registration and pairing changes, the inputs ObserveOffer follows, and each routing decision, which Hosts answers in its asked audit (ROUTE-D17). It never starts a survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after every read and wake. Runtime restart or a foreign caller cursor gives gap. An earlier router@1 answers unknown_method. */
   observeHosts(after: string, waitMs: bigint): Promise<HostsObservation>;
   observeHostsPages(after: string, waitMs: bigint): AsyncIterableIterator<HostsObservation>;
 }
@@ -486,6 +542,8 @@ export declare function encode(v: PickRequest): Uint8Array;
 
 export declare const fromJson: <K extends keyof JsonRecords>(kind: K, data: Uint8Array) => JsonRecords[K];
 
+export declare const modelsWires: readonly ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
+
 export declare function newAlias(): Alias;
 
 export declare function newAsk(): Ask;
@@ -501,6 +559,12 @@ export declare function newEngine(): Engine;
 export declare function newFamily(): Family;
 
 export declare function newHostAllowance(): HostAllowance;
+
+export declare function newHostKind(): HostKind;
+
+export declare function newHostKinds(): HostKinds;
+
+export declare function newHostProbe(): HostProbe;
 
 export declare function newHostState(): HostState;
 

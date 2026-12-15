@@ -2,6 +2,8 @@ package router
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -151,5 +153,39 @@ func TestSurveyStartsNoOnDemandProvider(t *testing.T) {
 	t.Cleanup(func() { describeResidents = original })
 	if err := r.SurveyContext(t.Context()); err != nil || surveys.Load() == 0 {
 		t.Fatalf("ready provider was not surveyed: %v", err)
+	}
+}
+
+// TestNativeCallEndsWithItsCaller: a native transport sets no budget of its
+// own. A provider that takes the call and never answers holds it until the
+// caller's context ends it.
+func TestNativeCallEndsWithItsCaller(t *testing.T) {
+	h, err := NewNative("provider", "fixture", listen.ServerExpectation{}, []string{"model"}, []string{ProfileChat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, _ := h.NativeTransport()
+	if transport.Timeout != 0 {
+		t.Fatalf("native transport sets its own budget %s", transport.Timeout)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client, provider := net.Pipe()
+	defer provider.Close()
+	go func() {
+		// The provider reads the call, then stays silent; the caller ends it.
+		buf := make([]byte, 1)
+		if _, err := provider.Read(buf); err == nil {
+			cancel()
+		}
+		io.Copy(io.Discard, provider)
+	}()
+	transport.Server = nil
+	transport.Dialer = func(context.Context, string) (net.Conn, error) { return client, nil }
+	if _, err := describeResidents(ctx, transport, h.Chat); err == nil {
+		t.Fatal("a silent provider answered")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("the call ended before its caller's context")
 	}
 }

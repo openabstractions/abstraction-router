@@ -41,7 +41,7 @@ func machine(t *testing.T) *Router {
 		"/models":                  `["diffusion_models"]`,
 		"/models/diffusion_models": `["wan2.2_ti2v_5B_fp16.safetensors"]`,
 	})
-	r := New(Lemonade(lemonade), LMStudio(lmstudio), Ollama(ollama), ComfyUI(comfy))
+	r := New(Lemonade(lemonade), LMStudio(lmstudio), Ollama(ollama), checkpointHost(comfy))
 	r.Survey()
 	return r
 }

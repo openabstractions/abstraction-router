@@ -52,6 +52,16 @@ func composeEngineGuide(families []Family, held []HeldObject, hosts []*Host) []F
 			family = object.base()
 		}
 		i, ok := byFamily[family]
+		if family == "" && object.componentRole() == "" {
+			// A store that published no descriptor leaves the object under
+			// the family its own name gives, as index places it. A component
+			// without a base joins no family there either.
+			for _, name := range object.Names {
+				if i, ok = byFamily[identity.Family(name)]; ok {
+					break
+				}
+			}
+		}
 		if !ok {
 			continue
 		}

@@ -274,7 +274,7 @@ func TestFreshSurveyObserverRequiresCompletePrimaryListing(t *testing.T) {
 		}
 		return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
-	h := ComfyUI("http://fixture.invalid")
+	h := checkpointHost("http://fixture.invalid")
 	r := NewWithHTTPClient(client, h)
 	events := observeSourceReads(r)
 	clock := context.WithValue(t.Context(), demandSurveyKey{}, r)

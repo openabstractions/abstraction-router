@@ -74,6 +74,24 @@ def _esc(out, s):
     out += b'"'
 
 
+def _strmap(out, m, depth):
+    keys = sorted(m, key=lambda k: k.encode("utf-8"))
+    if not keys:
+        out += b"{}"
+        return
+    out += b"{\n"
+    for i, k in enumerate(keys):
+        _pad(out, depth + 1)
+        _esc(out, k)
+        out += b": "
+        _esc(out, m[k])
+        if i + 1 < len(keys):
+            out += b","
+        out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_list(out, v, depth, enc):
     if not v:
         out += b"[]"
@@ -196,6 +214,9 @@ class ServiceErrorCode(_StrEnum):
 PROFILES = ["chat", "embed", "transcription", "speech", "image", "live", "video"]
 
 
+MODELS_WIRES = ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"]
+
+
 VERDICTS = ["resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"]
 
 
@@ -297,21 +318,21 @@ class ModelCapabilities:
 class Alias:
     """[Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
     capabilities are this alias's own on its host, never merged with the same
-    family on another host. hosted is true for a name read from a hosted host's
-    model listing; such a name is never resident. profiles are what the host's
-    own model metadata says this name serves; empty when the host reports none,
-    and then its HostState profiles apply. held_in names the storage inventory
-    stores holding an object this alias's own name or digest matches, in store
-    order; empty when no store's object matches this name. host is empty exactly
-    for a name no host serves, which a store holds and which is never resident
-    or servable. context_length is the model's maximum supported context window
-    in tokens, read from host metadata without loading it; zero when the host
-    reports none. effective_context_length is a positive per-request context
-    limit the host currently reports: the loaded value when the model is
-    resident, otherwise its configured value when the host reports one; zero
-    when unknown. A nonpositive or contradictory effective value is omitted.
-    output_length is the output token limit the host's model listing or the
-    engine package's profile key output states for this alias, the listing
+    family on another host. hosted is true for a name read from a hosted
+    server's model listing; such a name is never resident. profiles are what the
+    host's own model metadata says this name serves; empty when the host reports
+    none, and then its HostState profiles apply. held_in names the storage
+    inventory stores holding an object this alias's own name or digest matches,
+    in store order; empty when no store's object matches this name. host is
+    empty exactly for a name no host serves, which a store holds and which is
+    never resident or servable. context_length is the model's maximum supported
+    context window in tokens, read from host metadata without loading it; zero
+    when the host reports none. effective_context_length is a positive
+    per-request context limit the host currently reports: the loaded value when
+    the model is resident, otherwise its configured value when the host reports
+    one; zero when unknown. A nonpositive or contradictory effective value is
+    omitted. output_length is the output token limit the host's model listing or
+    the engine package's profile key output states for this alias, the listing
     first; zero when neither states one."""
 
     host: str = ""
@@ -345,14 +366,14 @@ class Component:
 
 @dataclasses.dataclass(kw_only=True)
 class Engine:
-    """The provider's selected program loading weights (vocabulary D12), identified
-    within its host and registration generation. Version is omitted when
-    unreported. Source is display provenance, never an executable path or
-    authority claim. binding is the engine's binding kind by its wire word and
-    binding_reason its recorded reason, projected from the provider's endpoint
-    description (engine.<id>.binding and engine.<id>.binding_reason) and shown
-    in the engine's Technical details; both are omitted when the provider
-    declared none."""
+    """The provider's selected program loading weights, identified within its host
+    and registration generation. Version is omitted when unreported. Source is
+    display provenance, never an executable path or authority claim. binding is
+    the engine's binding kind by its wire word and binding_reason its recorded
+    reason, projected from the provider's endpoint description
+    (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+    engine's Technical details; both are omitted when the provider declared
+    none."""
 
     id: str = ""
     name: str = ""
@@ -418,8 +439,8 @@ class Family:
     a part, not a whole model, when that is what it is. title is the model
     catalogue's display name for the family, empty when none is known; it is
     shown to people and never asked for. offered carries engine associations
-    from kept registry model offers for models the PC lacks, each with source
-    offer."""
+    from kept registry model offers for models this machine lacks, each with
+    source offer."""
 
     family: str = ""
     names: list[Alias] = dataclasses.field(default_factory=list)
@@ -471,15 +492,14 @@ class HostState:
     profiles are what the host serves: those its registration declares, or its
     wire's default (every seeded profile for a host on this machine and
     openai-compatible, chat for another wire). declared_by names what registered
-    the host: operator for a person's configuration, the product's name (ollama,
-    lmstudio, docker-model-runner, foundry-local) for a host that product's own
-    record declared, or default for a built-in address; it is omitted when
-    unknown. A hosted host is a provider endpoint reached over the network by
-    its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-    abstraction.credentials entry the service applies to its listing and
-    requests; the snapshot carries the name and never a header value. A listing
-    the applier refuses reads up false with why credential:<outcome>:<name>. A
-    host on this machine omits all three."""
+    the host: operator for a person's settings, the product's name for a host
+    that product's own record declared, or default for a built-in address; it is
+    omitted when unknown. A hosted server is a provider endpoint reached over
+    the network by its wire kind, one of wire_kinds or <owner>/<name>@<n>.
+    credential names the abstraction.credentials entry the service applies to
+    its listing and requests; the snapshot carries the name and never a header
+    value. A listing the applier refuses reads up false with why
+    credential:<outcome>:<name>. A host on this machine omits all three."""
 
     host: str = ""
     base: str = ""
@@ -497,6 +517,67 @@ class HostState:
     availability_cause: AvailabilityCause | None = None
     engines: list[Engine] = dataclasses.field(default_factory=list)
     residents: list[ResidentModel] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass(kw_only=True)
+class HostProbe:
+    """One place on this machine where a local server's own records say where it
+    listens. The router reads it when it surveys hosts and never connects, runs
+    a command or polls to find an address. os limits the probe to one GOOS
+    value; empty applies everywhere. path is a file, with {home} for the
+    account's home folder and {appdata} for its roaming application data folder;
+    json_pointer names the address in that file as host:port or a URL. env names
+    an environment variable of the person's session whose value is the address
+    as host, host:port or a URL. port_pointer and host_pointer name a port and a
+    listening interface in path; the address joins them with default_base's
+    scheme, and an absent or unspecified interface reads as loopback.
+    when_pointer and when_equals make the probe apply only when the value at
+    when_pointer in path equals when_equals, a JSON literal. requires is a path
+    that must exist. Every condition of one probe must hold. A probe with
+    neither an address source nor a condition-only match yields nothing; a probe
+    whose conditions hold but which names no address yields default_base."""
+
+    os: str = ""
+    path: str = ""
+    json_pointer: str = ""
+    env: str = ""
+    port_pointer: str = ""
+    host_pointer: str = ""
+    when_pointer: str = ""
+    when_equals: str = ""
+    requires: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class HostKind:
+    """One kind of local server the router can reach. kind is its stable name and
+    title its display name. wire is the protocol the router asks it for work
+    over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+    the router reads its model list, loaded models and context windows through
+    and asks it to load a model through: one of models_wires, or empty for the
+    inference wire's own model list with no loaded state. default_base is the
+    address its vendor documents. paths maps a profile to the request path that
+    profile is served at below the base. speech_formats are the audio formats
+    its speech path produces. probes are where its own records say where it
+    listens, in order; the first that yields an address wins."""
+
+    kind: str = ""
+    title: str = ""
+    wire: str = ""
+    default_base: str = ""
+    paths: dict[str, str] = dataclasses.field(default_factory=dict)
+    speech_formats: list[str] = dataclasses.field(default_factory=list)
+    probes: list[HostProbe] = dataclasses.field(default_factory=list)
+    models_wire: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class HostKinds:
+    """The catalogue document host-kinds.json: the local server kinds the router
+    reaches by data. Core ships one from its installer; engine packages and
+    integrations add kinds through their declarations."""
+
+    kinds: list[HostKind] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -1636,6 +1717,250 @@ def _write_host_state(out, v, depth):
     out += b"}"
 
 
+def _write_host_probe(out, v, depth):
+    if isinstance(v.os, str):
+        _size = len(v.os.encode("utf-8", "surrogatepass"))
+        if _size > 16: raise Refusal("bad_value", 0)
+    if isinstance(v.path, str):
+        _size = len(v.path.encode("utf-8", "surrogatepass"))
+        if _size > 260: raise Refusal("bad_value", 0)
+    if isinstance(v.path, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.path): raise Refusal("bad_value", 0)
+    if isinstance(v.json_pointer, str):
+        _size = len(v.json_pointer.encode("utf-8", "surrogatepass"))
+        if _size > 96: raise Refusal("bad_value", 0)
+    if isinstance(v.json_pointer, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.json_pointer): raise Refusal("bad_value", 0)
+    if isinstance(v.env, str):
+        _size = len(v.env.encode("utf-8", "surrogatepass"))
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.env, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.env): raise Refusal("bad_value", 0)
+    if isinstance(v.port_pointer, str):
+        _size = len(v.port_pointer.encode("utf-8", "surrogatepass"))
+        if _size > 96: raise Refusal("bad_value", 0)
+    if isinstance(v.port_pointer, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.port_pointer): raise Refusal("bad_value", 0)
+    if isinstance(v.host_pointer, str):
+        _size = len(v.host_pointer.encode("utf-8", "surrogatepass"))
+        if _size > 96: raise Refusal("bad_value", 0)
+    if isinstance(v.host_pointer, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host_pointer): raise Refusal("bad_value", 0)
+    if isinstance(v.when_pointer, str):
+        _size = len(v.when_pointer.encode("utf-8", "surrogatepass"))
+        if _size > 96: raise Refusal("bad_value", 0)
+    if isinstance(v.when_pointer, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.when_pointer): raise Refusal("bad_value", 0)
+    if isinstance(v.when_equals, str):
+        _size = len(v.when_equals.encode("utf-8", "surrogatepass"))
+        if _size > 96: raise Refusal("bad_value", 0)
+    if isinstance(v.when_equals, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.when_equals): raise Refusal("bad_value", 0)
+    if isinstance(v.requires, str):
+        _size = len(v.requires.encode("utf-8", "surrogatepass"))
+        if _size > 260: raise Refusal("bad_value", 0)
+    if isinstance(v.requires, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.requires): raise Refusal("bad_value", 0)
+    out += b"{"
+    first = True
+    if v.os:
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "os")
+        out += b": "
+        _esc(out, v.os)
+    if v.path:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "path")
+        out += b": "
+        _esc(out, v.path)
+    if v.json_pointer:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "json_pointer")
+        out += b": "
+        _esc(out, v.json_pointer)
+    if v.env:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "env")
+        out += b": "
+        _esc(out, v.env)
+    if v.port_pointer:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "port_pointer")
+        out += b": "
+        _esc(out, v.port_pointer)
+    if v.host_pointer:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "host_pointer")
+        out += b": "
+        _esc(out, v.host_pointer)
+    if v.when_pointer:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "when_pointer")
+        out += b": "
+        _esc(out, v.when_pointer)
+    if v.when_equals:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "when_equals")
+        out += b": "
+        _esc(out, v.when_equals)
+    if v.requires:
+        if not first:
+            out += b","
+        first = False
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "requires")
+        out += b": "
+        _esc(out, v.requires)
+    if not first:
+        out += b"\n"
+        _pad(out, depth)
+    out += b"}"
+
+
+def _write_host_kind(out, v, depth):
+    if isinstance(v.kind, str):
+        _size = len(v.kind.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.kind, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.kind): raise Refusal("bad_value", 0)
+    if isinstance(v.title, str):
+        _size = len(v.title.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.title, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.title): raise Refusal("bad_value", 0)
+    if isinstance(v.wire, str):
+        _size = len(v.wire.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.wire, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.wire): raise Refusal("bad_value", 0)
+    if isinstance(v.default_base, str):
+        _size = len(v.default_base.encode("utf-8", "surrogatepass"))
+        if _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.default_base, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.default_base): raise Refusal("bad_value", 0)
+    if isinstance(v.paths, dict):
+        _size = len(v.paths)
+        if _size > 8: raise Refusal("bad_value", 0)
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths.values():
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 128: raise Refusal("bad_value", 0)
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths.values():
+            if isinstance(oa_element, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise Refusal("bad_value", 0)
+    if isinstance(v.speech_formats, list):
+        _size = len(v.speech_formats)
+        if _size > 16: raise Refusal("bad_value", 0)
+    if isinstance(v.speech_formats, list):
+        for oa_element in v.speech_formats:
+            if isinstance(oa_element, str):
+                _size = len(oa_element.encode("utf-8", "surrogatepass"))
+                if _size < 1 or _size > 16: raise Refusal("bad_value", 0)
+    if isinstance(v.probes, list):
+        _size = len(v.probes)
+        if _size > 6: raise Refusal("bad_value", 0)
+    if isinstance(v.models_wire, str):
+        _size = len(v.models_wire.encode("utf-8", "surrogatepass"))
+        if _size > 64: raise Refusal("bad_value", 0)
+    if isinstance(v.models_wire, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.models_wire): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "kind")
+    out += b": "
+    _esc(out, v.kind)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "title")
+    out += b": "
+    _esc(out, v.title)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "wire")
+    out += b": "
+    _esc(out, v.wire)
+    if v.default_base:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "default_base")
+        out += b": "
+        _esc(out, v.default_base)
+    if v.paths:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "paths")
+        out += b": "
+        _strmap(out, v.paths, depth + 1)
+    if v.speech_formats:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "speech_formats")
+        out += b": "
+        _strs(out, v.speech_formats, depth + 1)
+    if v.probes:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "probes")
+        out += b": "
+        _write_list(out, v.probes, depth + 1, _write_host_probe)
+    if v.models_wire:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "models_wire")
+        out += b": "
+        _esc(out, v.models_wire)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_host_kinds(out, v, depth):
+    if isinstance(v.kinds, list):
+        _size = len(v.kinds)
+        if _size > 16: raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "kinds")
+    out += b": "
+    _write_list(out, v.kinds, depth + 1, _write_host_kind)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_ask(out, v, depth):
     out += b"{"
     out += b"\n"
@@ -2642,6 +2967,37 @@ class _Reader:
             raise self.refuse("malformed")
         self.pos += 1
         self.depth -= 1
+
+    def str_map(self):
+        if self.at() != _LBRACE:
+            raise self.refuse("wrong_type")
+        self.enter()
+        self.pos += 1
+        out = {}
+        self.ws()
+        if self.at() != _RBRACE:
+            while True:
+                self.ws()
+                if self.at() != _QUOTE:
+                    raise self.refuse("malformed")
+                k = self.string()
+                if k in out:
+                    raise self.refuse("duplicate_key")
+                self.ws()
+                if self.at() != _COLON:
+                    raise self.refuse("malformed")
+                self.pos += 1
+                self.ws()
+                out[k] = self.string()
+                self.ws()
+                if self.at() != _COMMA:
+                    break
+                self.pos += 1
+        if self.at() != _RBRACE:
+            raise self.refuse("malformed")
+        self.pos += 1
+        self.depth -= 1
+        return out
 
 
 def _read_list(r, elem):
@@ -3950,6 +4306,272 @@ def _read_host_state(r):
     if _size > 256: raise r.refuse("bad_value")
     if v.availability_cause is not None:
         v.availability_cause = _open_enum(AvailabilityCause, v.availability_cause)
+    return v
+
+
+def _read_host_probe(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = HostProbe()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "os":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.os = r.string()
+            elif key == "path":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.path = r.string()
+            elif key == "json_pointer":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.json_pointer = r.string()
+            elif key == "env":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.env = r.string()
+            elif key == "port_pointer":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.port_pointer = r.string()
+            elif key == "host_pointer":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.host_pointer = r.string()
+            elif key == "when_pointer":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.when_pointer = r.string()
+            elif key == "when_equals":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.when_equals = r.string()
+            elif key == "requires":
+                if seen & 256:
+                    raise r.refuse("duplicate_field")
+                seen |= 256
+                v.requires = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    _size = len(v.os.encode("utf-8", "surrogatepass"))
+    if _size > 16: raise r.refuse("bad_value")
+    _size = len(v.path.encode("utf-8", "surrogatepass"))
+    if _size > 260: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.path): raise r.refuse("bad_value")
+    _size = len(v.json_pointer.encode("utf-8", "surrogatepass"))
+    if _size > 96: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.json_pointer): raise r.refuse("bad_value")
+    _size = len(v.env.encode("utf-8", "surrogatepass"))
+    if _size > 64: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.env): raise r.refuse("bad_value")
+    _size = len(v.port_pointer.encode("utf-8", "surrogatepass"))
+    if _size > 96: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.port_pointer): raise r.refuse("bad_value")
+    _size = len(v.host_pointer.encode("utf-8", "surrogatepass"))
+    if _size > 96: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host_pointer): raise r.refuse("bad_value")
+    _size = len(v.when_pointer.encode("utf-8", "surrogatepass"))
+    if _size > 96: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.when_pointer): raise r.refuse("bad_value")
+    _size = len(v.when_equals.encode("utf-8", "surrogatepass"))
+    if _size > 96: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.when_equals): raise r.refuse("bad_value")
+    _size = len(v.requires.encode("utf-8", "surrogatepass"))
+    if _size > 260: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.requires): raise r.refuse("bad_value")
+    return v
+
+
+def _read_host_kind(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = HostKind()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "kind":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.kind = r.string()
+            elif key == "title":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.title = r.string()
+            elif key == "wire":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.wire = r.string()
+            elif key == "default_base":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.default_base = r.string()
+            elif key == "paths":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.paths = r.str_map()
+            elif key == "speech_formats":
+                if seen & 32:
+                    raise r.refuse("duplicate_field")
+                seen |= 32
+                v.speech_formats = r.str_list()
+            elif key == "probes":
+                if seen & 64:
+                    raise r.refuse("duplicate_field")
+                seen |= 64
+                v.probes = _read_list(r, _read_host_probe)
+            elif key == "models_wire":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.models_wire = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.kind.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.kind): raise r.refuse("bad_value")
+    _size = len(v.title.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.title): raise r.refuse("bad_value")
+    _size = len(v.wire.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.wire): raise r.refuse("bad_value")
+    _size = len(v.default_base.encode("utf-8", "surrogatepass"))
+    if _size > 128: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.default_base): raise r.refuse("bad_value")
+    _size = len(v.paths)
+    if _size > 8: raise r.refuse("bad_value")
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 64: raise r.refuse("bad_value")
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths.values():
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 128: raise r.refuse("bad_value")
+    if isinstance(v.paths, dict):
+        for oa_element in v.paths.values():
+            if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in oa_element): raise r.refuse("bad_value")
+    _size = len(v.speech_formats)
+    if _size > 16: raise r.refuse("bad_value")
+    if isinstance(v.speech_formats, list):
+        for oa_element in v.speech_formats:
+            _size = len(oa_element.encode("utf-8", "surrogatepass"))
+            if _size < 1 or _size > 16: raise r.refuse("bad_value")
+    _size = len(v.probes)
+    if _size > 6: raise r.refuse("bad_value")
+    _size = len(v.models_wire.encode("utf-8", "surrogatepass"))
+    if _size > 64: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.models_wire): raise r.refuse("bad_value")
+    return v
+
+
+def _read_host_kinds(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = HostKinds()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "kinds":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.kinds = _read_list(r, _read_host_kind)
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    _size = len(v.kinds)
+    if _size > 16: raise r.refuse("bad_value")
     return v
 
 
@@ -5381,6 +6003,9 @@ _JSON_RECORDS = {
     ModelsSnapshot: (_write_models_snapshot, _read_models_snapshot),
     ResidentModel: (_write_resident_model, _read_resident_model),
     HostState: (_write_host_state, _read_host_state),
+    HostProbe: (_write_host_probe, _read_host_probe),
+    HostKind: (_write_host_kind, _read_host_kind),
+    HostKinds: (_write_host_kinds, _read_host_kinds),
     Ask: (_write_ask, _read_ask),
     HostsSnapshot: (_write_hosts_snapshot, _read_hosts_snapshot),
     Decision: (_write_decision, _read_decision),
@@ -5741,6 +6366,9 @@ _SERVICE_RECORDS = {
     "ModelsSnapshot": (ModelsSnapshot, [("observation", "Observation", "never"), ("models", "list<Family>", "never"), ]),
     "ResidentModel": (ResidentModel, [("model", "string", "never"), ("cards", "list<string>", "zero"), ("bytes", "i64", "zero"), ("last_used", "string", "zero"), ("unload_at", "string", "zero"), ("loaded_by", "string", "zero"), ("load_reason", "string", "zero"), ]),
     "HostState": (HostState, [("host", "string", "never"), ("base", "string", "never"), ("up", "bool", "never"), ("why", "string", "never"), ("installed", "i64", "never"), ("resident", "list<string>", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("wire", "string", "zero"), ("credential", "string", "zero"), ("declared_by", "string", "zero"), ("profiles", "list<string>", "zero"), ("domain", "string", "zero"), ("availability_cause", "enum", "absent"), ("engines", "list<Engine>", "zero"), ("residents", "list<ResidentModel>", "zero"), ]),
+    "HostProbe": (HostProbe, [("os", "string", "zero"), ("path", "string", "zero"), ("json_pointer", "string", "zero"), ("env", "string", "zero"), ("port_pointer", "string", "zero"), ("host_pointer", "string", "zero"), ("when_pointer", "string", "zero"), ("when_equals", "string", "zero"), ("requires", "string", "zero"), ]),
+    "HostKind": (HostKind, [("kind", "string", "never"), ("title", "string", "never"), ("wire", "string", "never"), ("default_base", "string", "zero"), ("paths", "map<string,string>", "zero"), ("speech_formats", "list<string>", "zero"), ("probes", "list<HostProbe>", "zero"), ("models_wire", "string", "zero"), ]),
+    "HostKinds": (HostKinds, [("kinds", "list<HostKind>", "never"), ]),
     "Ask": (Ask, [("at", "string", "never"), ("caller", "string", "never"), ("user", "string", "never"), ("model", "string", "never"), ("family", "string", "never"), ("verdict", "string", "never"), ("host", "string", "never"), ]),
     "HostsSnapshot": (HostsSnapshot, [("observation", "Observation", "never"), ("hosts", "list<HostState>", "never"), ("doubled", "list<string>", "never"), ("asked", "list<Ask>", "never"), ]),
     "Decision": (Decision, [("asked", "string", "never"), ("family", "string", "never"), ("verdict", "string", "never"), ("host", "string", "never"), ("model", "string", "never"), ("endpoint", "string", "never"), ("installed_on", "list<string>", "never"), ("authorised", "HostAllowance", "absent"), ("withheld", "list<string>", "never"), ("loads", "i64", "never"), ("why", "string", "never"), ]),
@@ -5811,14 +6439,14 @@ class Router:
         """Wait up to wait_ms milliseconds for the request's Offer answer to differ
         from cursor, then answer it with its cursor. An empty cursor answers at
         once; fresh surveys the servers before the first reading only. The
-        router's own survey clock and declaration changes renew what a wait
+        router's own survey clock and registration changes renew what a wait
         reads. wait_ms outside 0..30000 gives invalid. Gated as Offer is
         (ROUTE-A2); rules in ROUTE-D11."""
         raise NotImplementedError
 
     def observe_hosts(self, after: str, wait_ms: int) -> HostsObservation:
         """Wait up to wait_ms milliseconds for anything Hosts would answer
-        differently: the router's survey results and declaration and pairing
+        differently: the router's survey results and registration and pairing
         changes, the inputs ObserveOffer follows, and each routing decision,
         which Hosts answers in its asked audit (ROUTE-D17). It never starts a
         survey; Hosts(fresh) asks for one. Gated as Hosts is, rechecked after

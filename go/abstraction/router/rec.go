@@ -1412,6 +1412,8 @@ func (v EndpointDescriptionOutcome) Known() bool {
 
 var Profiles = []string{"chat", "embed", "transcription", "speech", "image", "live", "video"}
 
+var ModelsWires = []string{"ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"}
+
 var Verdicts = []string{"resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"}
 
 var WireKinds = []string{"openai-compatible", "anthropic-messages", "deepgram-prerecorded", "elevenlabs-stream", "stability-v2beta", "fal-queue", "replicate-predictions", "openai-realtime", "oa-remote@1"}
@@ -1494,7 +1496,7 @@ type ModelCapabilities struct {
 
 // [Alias](https://openabstractions.github.io/reference.html#concept-router.alias):
 // capabilities are this alias's own on its host, never merged with the same
-// family on another host. hosted is true for a name read from a hosted host's
+// family on another host. hosted is true for a name read from a hosted server's
 // model listing; such a name is never resident. profiles are what the host's
 // own model metadata says this name serves; empty when the host reports none,
 // and then its HostState profiles apply. held_in names the storage inventory
@@ -1538,14 +1540,13 @@ type Component struct {
 	Name  string
 }
 
-// The provider's selected program loading weights (vocabulary D12), identified
-// within its host and registration generation. Version is omitted when
-// unreported. Source is display provenance, never an executable path or
-// authority claim. binding is the engine's binding kind by its wire word and
-// binding_reason its recorded reason, projected from the provider's endpoint
-// description (engine.<id>.binding and engine.<id>.binding_reason) and shown in
-// the engine's Technical details; both are omitted when the provider declared
-// none.
+// The provider's selected program loading weights, identified within its host
+// and registration generation. Version is omitted when unreported. Source is
+// display provenance, never an executable path or authority claim. binding is
+// the engine's binding kind by its wire word and binding_reason its recorded
+// reason, projected from the provider's endpoint description
+// (engine.<id>.binding and engine.<id>.binding_reason) and shown in the
+// engine's Technical details; both are omitted when the provider declared none.
 type Engine struct {
 	ID            string
 	Name          string
@@ -1605,7 +1606,7 @@ type ModelObject struct {
 // whole model, when that is what it is. title is the model catalogue's display
 // name for the family, empty when none is known; it is shown to people and
 // never asked for. offered carries engine associations from kept registry model
-// offers for models the PC lacks, each with source offer.
+// offers for models this machine lacks, each with source offer.
 type Family struct {
 	Family       string
 	Names        []Alias
@@ -1652,15 +1653,14 @@ type ResidentModel struct {
 // profiles are what the host serves: those its registration declares, or its
 // wire's default (every seeded profile for a host on this machine and
 // openai-compatible, chat for another wire). declared_by names what registered
-// the host: operator for a person's configuration, the product's name (ollama,
-// lmstudio, docker-model-runner, foundry-local) for a host that product's own
-// record declared, or default for a built-in address; it is omitted when
-// unknown. A hosted host is a provider endpoint reached over the network by its
-// wire kind, one of wire_kinds or <owner>/<name>@<n>. credential names the
-// abstraction.credentials entry the service applies to its listing and
-// requests; the snapshot carries the name and never a header value. A listing
-// the applier refuses reads up false with why credential:<outcome>:<name>. A
-// host on this machine omits all three.
+// the host: operator for a person's settings, the product's name for a host
+// that product's own record declared, or default for a built-in address; it is
+// omitted when unknown. A hosted server is a provider endpoint reached over the
+// network by its wire kind, one of wire_kinds or <owner>/<name>@<n>. credential
+// names the abstraction.credentials entry the service applies to its listing
+// and requests; the snapshot carries the name and never a header value. A
+// listing the applier refuses reads up false with why
+// credential:<outcome>:<name>. A host on this machine omits all three.
 type HostState struct {
 	Host              string
 	Base              string
@@ -1678,6 +1678,61 @@ type HostState struct {
 	AvailabilityCause *AvailabilityCause
 	Engines           []Engine
 	Residents         []ResidentModel
+}
+
+// One place on this machine where a local server's own records say where it
+// listens. The router reads it when it surveys hosts and never connects, runs a
+// command or polls to find an address. os limits the probe to one GOOS value;
+// empty applies everywhere. path is a file, with {home} for the account's home
+// folder and {appdata} for its roaming application data folder; json_pointer
+// names the address in that file as host:port or a URL. env names an
+// environment variable of the person's session whose value is the address as
+// host, host:port or a URL. port_pointer and host_pointer name a port and a
+// listening interface in path; the address joins them with default_base's
+// scheme, and an absent or unspecified interface reads as loopback.
+// when_pointer and when_equals make the probe apply only when the value at
+// when_pointer in path equals when_equals, a JSON literal. requires is a path
+// that must exist. Every condition of one probe must hold. A probe with neither
+// an address source nor a condition-only match yields nothing; a probe whose
+// conditions hold but which names no address yields default_base.
+type HostProbe struct {
+	OS          string
+	Path        string
+	JSONPointer string
+	Env         string
+	PortPointer string
+	HostPointer string
+	WhenPointer string
+	WhenEquals  string
+	Requires    string
+}
+
+// One kind of local server the router can reach. kind is its stable name and
+// title its display name. wire is the protocol the router asks it for work
+// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
+// the router reads its model list, loaded models and context windows through
+// and asks it to load a model through: one of models_wires, or empty for the
+// inference wire's own model list with no loaded state. default_base is the
+// address its vendor documents. paths maps a profile to the request path that
+// profile is served at below the base. speech_formats are the audio formats its
+// speech path produces. probes are where its own records say where it listens,
+// in order; the first that yields an address wins.
+type HostKind struct {
+	Kind          string
+	Title         string
+	Wire          string
+	DefaultBase   string
+	Paths         map[string]string
+	SpeechFormats []string
+	Probes        []HostProbe
+	ModelsWire    string
+}
+
+// The catalogue document host-kinds.json: the local server kinds the router
+// reaches by data. Core ships one from its installer; engine packages and
+// integrations add kinds through their declarations.
+type HostKinds struct {
+	Kinds []HostKind
 }
 
 type Ask struct {
@@ -1803,9 +1858,10 @@ type HostsObservation struct {
 // <owner>/<name>; question the pending question's id; credential the
 // credential's name; retry_after_ms the earliest useful retry in milliseconds,
 // omitted when zero. Stop asking is denied with ask none. Current carriers
-// include config@2, messages@1, registry@3, endpoint@2 and chat@3, declared in
-// config.thrift, messages.thrift, registration.thrift and inference.thrift.
-// Other services adopt it in their scheduled versions.
+// include config@2, messages@1, registry@3, endpoint@2, chat@3 and models@1,
+// declared in config.thrift, messages.thrift, registration.thrift,
+// inference.thrift and models.thrift. Other services adopt it in their
+// scheduled versions.
 type EndpointRefusalDetail struct {
 	Source       EndpointRefusalSource
 	Decision     EndpointRefusalDecision
@@ -2953,6 +3009,329 @@ func encHostState(out []byte, v *HostState, depth int) []byte {
 		out = append(out, ':', ' ')
 		out = encList(out, v.Residents, depth+1, encResidentModel)
 	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encHostProbe(out []byte, v *HostProbe, depth int) []byte {
+	if n := len(v.OS); n > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Path); n > 260 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Path {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.JSONPointer); n > 96 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.JSONPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Env); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Env {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.PortPointer); n > 96 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.PortPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.HostPointer); n > 96 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.HostPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.WhenPointer); n > 96 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.WhenPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.WhenEquals); n > 96 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.WhenEquals {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Requires); n > 260 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Requires {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	first := true
+	if v.OS != "" {
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "os")
+		out = append(out, ':', ' ')
+		out = esc(out, v.OS)
+	}
+	if v.Path != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "path")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Path)
+	}
+	if v.JSONPointer != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "json_pointer")
+		out = append(out, ':', ' ')
+		out = esc(out, v.JSONPointer)
+	}
+	if v.Env != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "env")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Env)
+	}
+	if v.PortPointer != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "port_pointer")
+		out = append(out, ':', ' ')
+		out = esc(out, v.PortPointer)
+	}
+	if v.HostPointer != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "host_pointer")
+		out = append(out, ':', ' ')
+		out = esc(out, v.HostPointer)
+	}
+	if v.WhenPointer != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "when_pointer")
+		out = append(out, ':', ' ')
+		out = esc(out, v.WhenPointer)
+	}
+	if v.WhenEquals != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "when_equals")
+		out = append(out, ':', ' ')
+		out = esc(out, v.WhenEquals)
+	}
+	if v.Requires != "" {
+		if !first {
+			out = append(out, ',')
+		}
+		first = false
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "requires")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Requires)
+	}
+	if !first {
+		out = append(out, '\n')
+		out = pad(out, depth)
+	}
+	return append(out, '}')
+}
+
+func encHostKind(out []byte, v *HostKind, depth int) []byte {
+	if n := len(v.Kind); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Kind {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Title); n < 1 || n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Title {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Wire); n < 1 || n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Wire {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.DefaultBase); n > 128 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.DefaultBase {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Paths); n > 8 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for oaElement := range v.Paths {
+		if n := len(oaElement); n < 1 || n > 64 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.Paths {
+		if n := len(oaElement); n < 1 || n > 128 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	for _, oaElement := range v.Paths {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				panic(&Refusal{Word: "bad_value", Offset: 0})
+			}
+		}
+	}
+	if n := len(v.SpeechFormats); n > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, oaElement := range v.SpeechFormats {
+		if n := len(oaElement); n < 1 || n > 16 {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Probes); n > 6 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.ModelsWire); n > 64 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.ModelsWire {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "kind")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Kind)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "title")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Title)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "wire")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Wire)
+	if v.DefaultBase != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "default_base")
+		out = append(out, ':', ' ')
+		out = esc(out, v.DefaultBase)
+	}
+	if len(v.Paths) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "paths")
+		out = append(out, ':', ' ')
+		out = strmap(out, v.Paths, depth+1)
+	}
+	if len(v.SpeechFormats) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "speech_formats")
+		out = append(out, ':', ' ')
+		out = strs(out, v.SpeechFormats, depth+1)
+	}
+	if len(v.Probes) != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "probes")
+		out = append(out, ':', ' ')
+		out = encList(out, v.Probes, depth+1, encHostProbe)
+	}
+	if v.ModelsWire != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "models_wire")
+		out = append(out, ':', ' ')
+		out = esc(out, v.ModelsWire)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encHostKinds(out []byte, v *HostKinds, depth int) []byte {
+	if n := len(v.Kinds); n > 16 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "kinds")
+	out = append(out, ':', ' ')
+	out = encList(out, v.Kinds, depth+1, encHostKind)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -6902,6 +7281,501 @@ func (r *reader) decodeHostState() (*HostState, error) {
 	return v, nil
 }
 
+func (r *reader) decodeHostProbe() (*HostProbe, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &HostProbe{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "os":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.OS = x
+			case "path":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Path = x
+			case "json_pointer":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.JSONPointer = x
+			case "env":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Env = x
+			case "port_pointer":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.PortPointer = x
+			case "host_pointer":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.HostPointer = x
+			case "when_pointer":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.WhenPointer = x
+			case "when_equals":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.WhenEquals = x
+			case "requires":
+				if seen&256 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 256
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Requires = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if n := len(v.OS); n > 16 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Path); n > 260 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Path {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.JSONPointer); n > 96 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.JSONPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Env); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Env {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.PortPointer); n > 96 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.PortPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.HostPointer); n > 96 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.HostPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.WhenPointer); n > 96 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.WhenPointer {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.WhenEquals); n > 96 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.WhenEquals {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Requires); n > 260 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Requires {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeHostKind() (*HostKind, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &HostKind{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "kind":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Kind = x
+			case "title":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Title = x
+			case "wire":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Wire = x
+			case "default_base":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.DefaultBase = x
+			case "paths":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.strMap()
+				if err != nil {
+					return nil, err
+				}
+				v.Paths = x
+			case "speech_formats":
+				if seen&32 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 32
+				x, err := r.strList()
+				if err != nil {
+					return nil, err
+				}
+				v.SpeechFormats = x
+			case "probes":
+				if seen&64 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 64
+				x, err := decodeList(r, (*reader).decodeHostProbe)
+				if err != nil {
+					return nil, err
+				}
+				v.Probes = x
+			case "models_wire":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.ModelsWire = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Kind); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Kind {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Title); n < 1 || n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Title {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Wire); n < 1 || n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Wire {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.DefaultBase); n > 128 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.DefaultBase {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Paths); n > 8 {
+		return nil, r.refuse("bad_value")
+	}
+	for oaElement := range v.Paths {
+		if n := len(oaElement); n < 1 || n > 64 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.Paths {
+		if n := len(oaElement); n < 1 || n > 128 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	for _, oaElement := range v.Paths {
+		for _, c := range oaElement {
+			if c < 0x20 || c >= 0x7f && c <= 0x9f {
+				return nil, r.refuse("bad_value")
+			}
+		}
+	}
+	if n := len(v.SpeechFormats); n > 16 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, oaElement := range v.SpeechFormats {
+		if n := len(oaElement); n < 1 || n > 16 {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Probes); n > 6 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.ModelsWire); n > 64 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.ModelsWire {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeHostKinds() (*HostKinds, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &HostKinds{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "kinds":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := decodeList(r, (*reader).decodeHostKind)
+				if err != nil {
+					return nil, err
+				}
+				v.Kinds = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Kinds); n > 16 {
+		return nil, r.refuse("bad_value")
+	}
+	return v, nil
+}
+
 func (r *reader) decodeAsk() (*Ask, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -10038,6 +10912,27 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encHostState(nil, v, 0), nil
+	case HostProbe:
+		return encHostProbe(nil, &v, 0), nil
+	case *HostProbe:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encHostProbe(nil, v, 0), nil
+	case HostKind:
+		return encHostKind(nil, &v, 0), nil
+	case *HostKind:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encHostKind(nil, v, 0), nil
+	case HostKinds:
+		return encHostKinds(nil, &v, 0), nil
+	case *HostKinds:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encHostKinds(nil, v, 0), nil
 	case Ask:
 		return encAsk(nil, &v, 0), nil
 	case *Ask:
@@ -10368,6 +11263,48 @@ func FromJSON(data []byte, v any) error {
 			return &Refusal{Word: "wrong_type"}
 		}
 		x, err := r.decodeHostState()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *HostProbe:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeHostProbe()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *HostKind:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeHostKind()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
+	case *HostKinds:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeHostKinds()
 		if err != nil {
 			return err
 		}

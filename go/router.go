@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -92,7 +93,10 @@ type Router struct {
 	held    []HeldObject
 	heldGen atomic.Uint64
 	// heldDemand is told each time a survey is asked for (SetHeldDemand).
-	heldDemand  atomic.Pointer[func()]
+	heldDemand atomic.Pointer[func()]
+	// heldRead reads the stores again for a fresh model catalogue read
+	// (SetHeldRead).
+	heldRead    atomic.Pointer[func(context.Context)]
 	residencyMu sync.Mutex
 	// residency is where this router reads who holds the card (residency.go).
 	residency           *residencyOccurrence
@@ -357,7 +361,7 @@ func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint3
 			out.contexts = h.modelContexts(ctx, h, installed)
 		}
 		// A remote runtime's listing carries the profiles its own
-		// router reports for each name (ROUTE-D9).
+		// router reports for each name.
 		if h.modelProfiles != nil {
 			out.profiles = h.modelProfiles(ctx, h, installed)
 		}
@@ -367,6 +371,9 @@ func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint3
 			if domain, err := h.remoteHosts(remoteCtx); err == nil {
 				out.domain = domain
 			}
+			// The remote's own router says which of its names are loaded.
+			out.resident = h.remote.residentNames()
+			out.state.Resident = out.resident
 		}
 		return out
 	}
@@ -460,7 +467,7 @@ func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint3
 		}
 	}
 	// A declaration that names its models per profile outranks what
-	// the host's own metadata reports (ROUTE-D9).
+	// the host's own metadata reports.
 	if declared := h.declaredProfiles(modelNames); declared != nil {
 		profiles = declared
 	}
@@ -829,6 +836,9 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 // it.
 const freshSurveyBound = 30 * time.Second
 
+// SurveyBound is how long one shared survey may take.
+const SurveyBound = freshSurveyBound
+
 type surveyFlight struct {
 	done        chan struct{}
 	err         error
@@ -936,11 +946,13 @@ func (r *Router) joinSurveyRead(ctx context.Context, full bool, model string) (*
 		readingEvery = DefaultReadingEvery
 	}
 	missing := model != "" && !r.snap.listsRequestedModel(model)
+	listing := ctx.Value(listingReadKey{}) == r
 	selected, previous := make([]bool, len(hosts)), make([]cachedRead, len(hosts))
 	for i, host := range hosts {
 		last, keep := r.cadence.kept(host, now, readingEvery)
 		previous[i] = last
-		selected[i] = full || !keep || missing && (!host.Hosted || host.remote != nil && !r.cadence.backingOff(host, now))
+		selected[i] = full || !keep || missing && (!host.Hosted || host.remote != nil && !r.cadence.backingOff(host, now)) ||
+			listing && host.liveRunning()
 		if remote && selected[i] && host.remote != nil {
 			if r.otherOwnerReads(host, scope) {
 				r.mu.Unlock()
@@ -1028,6 +1040,16 @@ func (r *Router) joinSurveyRead(ctx context.Context, full bool, model string) (*
 	return f, err
 }
 
+// listingReadKey marks a read that lists models or offers: Models, Offer,
+// Hosts and ObserveOffer. Such a read asks every running live-models server
+// on this machine again (CONTRACT.md ROUTE-D12); Pick does not.
+type listingReadKey struct{}
+
+// listingRead marks ctx as a listing read of r.
+func (r *Router) listingRead(ctx context.Context) context.Context {
+	return context.WithValue(ctx, listingReadKey{}, r)
+}
+
 // latest is the only one-shot read path that may admit a stale or missed-model
 // survey. A non-fresh caller can use the committed snapshot after a late read.
 func (r *Router) latest(ctx context.Context, fresh bool, model string) (snapshot, error) {
@@ -1060,7 +1082,12 @@ func (r *Router) Models(fresh bool) ([]Family, time.Time) {
 }
 
 func (r *Router) ModelsContext(ctx context.Context, fresh bool) ([]Family, time.Time, error) {
-	s, err := r.latest(ctx, fresh, "")
+	if read := r.heldRead.Load(); fresh && read != nil {
+		// A fresh catalogue lists what the stores hold now: the inventory
+		// owner reads them again before the survey composes it.
+		(*read)(ctx)
+	}
+	s, err := r.latest(r.listingRead(ctx), fresh, "")
 	return s.modelFamilies(), s.at, err
 }
 
@@ -1079,7 +1106,7 @@ func (r *Router) Residency(fresh bool) ([]HostState, []Holder, string, []string,
 }
 
 func (r *Router) ResidencyContext(ctx context.Context, fresh bool) ([]HostState, []Holder, string, []string, time.Time, error) {
-	s, err := r.latest(ctx, fresh, "")
+	s, err := r.latest(r.listingRead(ctx), fresh, "")
 	return s.hosts, s.holders, s.holdersWhy, doubled(s), s.at, err
 }
 
@@ -1198,7 +1225,17 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 			continue
 		}
 		d.Host, d.Model = c.host.Name, c.name
-		if c.host.Hosted {
+		if paired(c.host) {
+			d.Verdict, d.Loads = Hosted, 0
+			switch held, trip := c.host.remote.heldNear(); {
+			case c.held && has(held, c.name):
+				d.Why = fmt.Sprintf("paired runtime %s already holds it and answered in %d ms; that is faster than loading it on this machine", c.host.Name, trip.Milliseconds())
+			case c.held:
+				d.Why = "no permitted host on this machine has it; paired runtime " + c.host.Name + " already holds it"
+			default:
+				d.Why = "no permitted host on this machine has it; paired runtime " + c.host.Name + " has it"
+			}
+		} else if c.host.Hosted {
 			d.Verdict, d.Loads = Hosted, 0
 			d.Why = "no permitted host on this machine has it; " + c.host.Name + " is a hosted host, and the service performs the call"
 		} else if c.held {
@@ -1210,6 +1247,7 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 		}
 		if exact == nil && !strings.EqualFold(c.name, req.Model) {
 			d.Why += "; the request named the family, and " + quote(c.name) + " serves it"
+			slog.Info("router served a sibling of the asked model", "asked", req.Model, "served", c.name, "host", c.host.Name, "verdict", d.Verdict)
 		}
 		return d, s.at
 	}
@@ -1238,7 +1276,7 @@ func (r *Router) routeSnapshot(ctx context.Context, req Request, s snapshot) (*D
 	return refuse(NotOnDisk, "no host on this machine has it installed")
 }
 
-// exactName is how a request names one file of its family (ROUTE-D3): by a
+// exactName is how a request names one file of its family: by a
 // quant, which every alias stating that quant serves; or by a model file, or
 // a server's full listed alias, which only that name serves. A nil exactName
 // is a request naming the family, which any alias of the family serves.
@@ -1368,8 +1406,10 @@ type candidate struct {
 }
 
 // candidates is every host that could serve the family, best first: each host
-// that already holds it, then each host that has it on disk, then each hosted
-// host that lists it. A host that holds it beats one that would load it however
+// that already holds it, then each paired runtime that holds it within
+// pairedNearBound, then each host on this machine that has it on disk, then
+// each paired runtime that holds it, then each paired runtime that lists it,
+// then each third-party hosted host that lists it. A host that holds it beats one that would load it however
 // the request orders them, because a second copy of a model already in memory
 // is the waste this exists to stop; a hosted host comes last, because it spends.
 // Only names the host serves for profile count.
@@ -1397,6 +1437,20 @@ func (r *Router) candidates(ctx context.Context, s snapshot, fam, profile string
 			out = append(out, candidate{host: h, name: names[0], held: true})
 		}
 	}
+	// A paired runtime that already holds it, answering within
+	// pairedNearBound, is faster than a load here.
+	near := map[string]bool{}
+	for _, h := range hosts {
+		if !h.Servable() || h.remote == nil {
+			continue
+		}
+		if held, _ := h.remote.heldNear(); len(held) > 0 {
+			if names := serving(h, residentOf(s, fam, h.Name)); len(names) > 0 && has(held, names[0]) {
+				out = append(out, candidate{host: h, name: names[0], held: true})
+				near[h.Name] = true
+			}
+		}
+	}
 	for _, h := range hosts {
 		if !h.Servable() || h.Hosted || len(serving(h, residentOf(s, fam, h.Name))) > 0 {
 			continue
@@ -1405,8 +1459,25 @@ func (r *Router) candidates(ctx context.Context, s snapshot, fam, profile string
 			out = append(out, candidate{host: h, name: name})
 		}
 	}
+	// The person's paired runtimes come next, each one holding it before
+	// each one that would load it; third-party hosted servers come last.
 	for _, h := range hosts {
-		if !h.Servable() || !h.Hosted {
+		if h.Servable() && paired(h) && !near[h.Name] {
+			if names := serving(h, residentOf(s, fam, h.Name)); len(names) > 0 {
+				out = append(out, candidate{host: h, name: names[0], held: true})
+			}
+		}
+	}
+	for _, h := range hosts {
+		if !h.Servable() || !paired(h) || len(serving(h, residentOf(s, fam, h.Name))) > 0 {
+			continue
+		}
+		if name, ok := s.pickServing(fam, h, profile, exact); ok {
+			out = append(out, candidate{host: h, name: name})
+		}
+	}
+	for _, h := range hosts {
+		if !h.Servable() || !h.Hosted || paired(h) {
 			continue
 		}
 		if name, ok := s.pickServing(fam, h, profile, exact); ok {
@@ -1502,3 +1573,7 @@ func (r *Router) Asked() []Ask {
 	defer r.mu.Unlock()
 	return append([]Ask(nil), r.asked...)
 }
+
+// paired reports whether h is one of the person's paired runtimes: a remote
+// runtime whose servers carry its domain.
+func paired(h *Host) bool { return h.remote != nil }

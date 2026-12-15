@@ -388,7 +388,7 @@ func TestTheCallerMovesOnWhenTheNamedHostWillNotServe(t *testing.T) {
 
 func TestAnAbsentHostIsNamedAndNotPassed(t *testing.T) {
 	dead := []*Host{Lemonade("http://127.0.0.1:1"), LMStudio("http://127.0.0.1:2"),
-		Ollama("http://127.0.0.1:3"), ComfyUI("http://127.0.0.1:4")}
+		Ollama("http://127.0.0.1:3"), checkpointHost("http://127.0.0.1:4")}
 	r := New(dead...)
 	r.Survey()
 	hosts, _, _, _, _ := r.Residency(false)

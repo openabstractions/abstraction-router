@@ -34,6 +34,44 @@ type nativeLink struct {
 	// provider's last description stated it.
 	mu     sync.Mutex
 	loaded map[string]int64
+	// live reads the server's models@1 list; nil for a server whose
+	// declared models are its list.
+	live   func(ctx context.Context, transport listen.FrameClient) ([]ServedModel, error)
+	logged map[string]bool
+	// last is the reading kept from an earlier run of the server, and keep
+	// keeps each new reading; both nil without a kept reading.
+	last []ServedModel
+	keep func([]ServedModel)
+	// liveScope is the last reading's models per profile; nil before one.
+	liveScope map[string][]string
+}
+
+func (l *nativeLink) setScope(scope map[string][]string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.liveScope = scope
+}
+
+func (l *nativeLink) scope() map[string][]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.liveScope
+}
+
+// logOnce runs log the first time key is seen on this link.
+func (l *nativeLink) logOnce(key string, log func()) {
+	l.mu.Lock()
+	seen := l.logged[key]
+	if !seen {
+		if l.logged == nil {
+			l.logged = map[string]bool{}
+		}
+		l.logged[key] = true
+	}
+	l.mu.Unlock()
+	if !seen {
+		log()
+	}
 }
 
 func (l *nativeLink) setLoaded(contexts map[string]int64) {
@@ -101,10 +139,10 @@ func NewNative(name, endpoint string, expected listen.ServerExpectation, models,
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(endpoint) == "" {
 		return nil, errors.New("router: native host needs name and endpoint")
 	}
-	if len(models) == 0 || slices.Contains(models, "") {
+	if slices.Contains(models, "") {
 		return nil, errors.New("router: native host needs an explicit model allowlist")
 	}
-	transport := listen.FrameClient{Endpoint: endpoint, Server: &expected, Timeout: 35 * time.Second, MaxFrame: nativeFrameBytes, Sessions: true}
+	transport := listen.FrameClient{Endpoint: endpoint, Server: &expected, MaxFrame: nativeFrameBytes, Sessions: true}
 	h := &Host{Name: name, Base: endpoint, Chat: "abstraction.inference/chat@1", Wire: WireNative,
 		Profiles: slices.Clone(profiles), native: &nativeLink{transport: transport}}
 	for _, option := range options {
@@ -112,9 +150,15 @@ func NewNative(name, endpoint string, expected listen.ServerExpectation, models,
 			option.apply(h)
 		}
 	}
+	if len(models) == 0 && h.native.live == nil {
+		return nil, errors.New("router: native host needs an explicit model allowlist")
+	}
 	listed, byProfile := DeclaredModels(models, h.HostProfiles())
 	h.ScopeModels(byProfile)
 	h.installed = func(context.Context, *Host) ([]string, error) { return slices.Clone(listed), nil }
+	if h.native.live != nil {
+		h.installed = func(ctx context.Context, h *Host) ([]string, error) { return h.liveInstalled(ctx) }
+	}
 	h.residentDetail = func(ctx context.Context, h *Host) ([]string, []ResidentModel, error) {
 		transport, _ := h.NativeTransport()
 		stated, err := describeResidents(ctx, transport, h.Chat)
@@ -125,8 +169,15 @@ func NewNative(name, endpoint string, expected listen.ServerExpectation, models,
 		// A provider states residency only for models it declared
 		// (ROUTE-D14); any other name is left out.
 		declared := []string{}
+		served := listed
+		if scope := h.native.scope(); scope != nil {
+			served = nil
+			for _, models := range scope {
+				served = append(served, models...)
+			}
+		}
 		for _, name := range stated.names {
-			if slices.Contains(listed, name) {
+			if slices.Contains(served, name) {
 				declared = append(declared, name)
 			}
 		}
@@ -513,13 +564,20 @@ func (h *Host) ReportContexts(read func(ctx context.Context, names []string) map
 
 // NewImageEngine describes models an explicitly composed local image adapter
 // can serve. Declared availability does not prove a model is loaded.
+// A host whose owner reports its inventory (ReportInventory) lists that
+// inventory instead, and may start with no models.
 func NewImageEngine(name string, models []string) (*Host, error) {
-	if strings.TrimSpace(name) == "" || len(models) == 0 || slices.Contains(models, "") {
+	if strings.TrimSpace(name) == "" || slices.Contains(models, "") {
 		return nil, errors.New("router: image engine needs name and explicit models")
 	}
 	listed := slices.Clone(models)
 	h := &Host{Name: name, Chat: "abstraction.inference/image@1", Wire: WireImageEngine, Profiles: []string{ProfileImage}}
-	h.installed = func(context.Context, *Host) ([]string, error) { return slices.Clone(listed), nil }
+	h.installed = func(ctx context.Context, h *Host) ([]string, error) {
+		if read := h.inventory; read != nil {
+			return read(ctx)
+		}
+		return slices.Clone(listed), nil
+	}
 	h.resident = func(context.Context, *Host) ([]string, error) {
 		return nil, errors.New("image engine residency unreported")
 	}
@@ -544,29 +602,143 @@ func (h *Host) ServesModel(profile, model string) bool {
 	if !has(h.HostProfiles(), profile) {
 		return false
 	}
-	if h.profileModels == nil {
+	scope := h.modelScope()
+	if scope == nil {
 		return true
 	}
-	return has(h.profileModels[profile], model)
+	return has(scope[profile], model)
 }
 
 // declaredProfiles is, for each of names, the profiles h's declaration names
 // it for, in h's profile order; nil when h declares no models per profile.
 func (h *Host) declaredProfiles(names []string) map[string][]string {
-	if h.profileModels == nil {
+	scope := h.modelScope()
+	if scope == nil {
 		return nil
 	}
 	out := make(map[string][]string, len(names))
 	for _, name := range names {
 		profiles := []string{}
 		for _, profile := range h.HostProfiles() {
-			if has(h.profileModels[profile], name) {
+			if has(scope[profile], name) {
 				profiles = append(profiles, profile)
 			}
 		}
 		out[name] = profiles
 	}
 	return out
+}
+
+// modelScope is the models h serves per profile: its live reading when it
+// has one, otherwise what its declaration names.
+func (h *Host) modelScope() map[string][]string {
+	if h.native != nil {
+		if live := h.native.scope(); live != nil {
+			return live
+		}
+	}
+	return h.profileModels
+}
+
+// ServedModel is one entry of a native server's models@1 list: a model it
+// can serve now, for one modality.
+type ServedModel struct{ Modality, Model string }
+
+// liveModelLimit bounds the entries kept from one server's list.
+const liveModelLimit = 1024
+
+// WithLiveModels reads a native server's models from the server
+// itself: read lists its models@1 entries over the host's transport.
+// The declared models are the host's list until the first reading, and may
+// be empty. Entries outside the host's profiles are dropped.
+func WithLiveModels(read func(ctx context.Context, transport listen.FrameClient) ([]ServedModel, error)) NativeOption {
+	return NativeOption{apply: func(h *Host) {
+		if h.native != nil {
+			h.native.live = read
+		}
+	}}
+}
+
+// WithLastReading gives a live-models host the reading kept from an earlier
+// run of its server, and keep, which is called with each new reading. While
+// the host's survey readiness reads false, the host lists the kept reading
+// and its server is not asked, so a list never starts it.
+func WithLastReading(last []ServedModel, keep func([]ServedModel)) NativeOption {
+	return NativeOption{apply: func(h *Host) {
+		if h.native != nil {
+			h.native.last, h.native.keep = slices.Clone(last), keep
+			if len(last) > 0 {
+				h.scopeReading(last)
+			}
+		}
+	}}
+}
+
+// liveInstalled reads h's current list, keeps the entries whose modality h
+// serves, in list order and at most liveModelLimit of them, and scopes h's
+// models to that reading. Each dropped entry is logged once. A host whose
+// survey readiness reads false lists its kept reading instead.
+func (h *Host) liveInstalled(ctx context.Context) ([]string, error) {
+	if h.native.keep != nil && h.surveyReady != nil && !h.surveyReady() {
+		h.native.mu.Lock()
+		last := slices.Clone(h.native.last)
+		h.native.mu.Unlock()
+		return h.scopeReading(last), nil
+	}
+	transport, _ := h.NativeTransport()
+	served, err := h.native.live(ctx, transport)
+	if err != nil {
+		return nil, err
+	}
+	if h.native.keep != nil {
+		h.native.mu.Lock()
+		changed := !slices.Equal(h.native.last, served)
+		if changed {
+			h.native.last = slices.Clone(served)
+		}
+		h.native.mu.Unlock()
+		if changed {
+			h.native.keep(slices.Clone(served))
+		}
+	}
+	return h.scopeReading(served), nil
+}
+
+// liveRunning reports whether h is a native server on this machine that
+// states its own models and runs now, so a listing read asks it again.
+func (h *Host) liveRunning() bool {
+	return h.native != nil && h.native.live != nil && h.remote == nil && (h.surveyReady == nil || h.surveyReady())
+}
+
+// scopeReading scopes h's models to one models@1 reading and returns its
+// model names.
+func (h *Host) scopeReading(served []ServedModel) []string {
+	profiles := h.HostProfiles()
+	names, byProfile := []string{}, map[string][]string{}
+	kept := 0
+	for _, entry := range served {
+		if !has(profiles, entry.Modality) || entry.Model == "" {
+			h.native.logOnce("modality:"+entry.Modality+"\x00"+entry.Model, func() {
+				slog.Warn("a native server listed a model outside its declared uses; left out", "host", h.Name, "modality", entry.Modality, "model", entry.Model)
+			})
+			continue
+		}
+		if kept == liveModelLimit {
+			h.native.logOnce("limit", func() {
+				slog.Warn("a native server listed more models than the router keeps; the rest are left out", "host", h.Name, "limit", liveModelLimit)
+			})
+			break
+		}
+		kept++
+		if !has(byProfile[entry.Modality], entry.Model) {
+			byProfile[entry.Modality] = append(byProfile[entry.Modality], entry.Model)
+		}
+		if !has(names, entry.Model) {
+			names = append(names, entry.Model)
+		}
+	}
+	h.native.setScope(byProfile)
+	return names
 }
 
 // NativeTransport is the authenticated transport of a declared native host.
