@@ -270,7 +270,7 @@ func (h *Host) ImageURL() string {
 	if h.Wire == WireRemote || h.Wire == WireNative || h.Wire == WireImageEngine {
 		return "abstraction.inference/image@1"
 	}
-	if h.Name == "swarmui" || h.Wire == WireStabilityV2Beta || h.Wire == WireFalQueue || h.Wire == WireReplicatePredictions {
+	if h.Wire == WireStabilityV2Beta || h.Wire == WireFalQueue || h.Wire == WireReplicatePredictions {
 		return h.Base + h.Chat
 	}
 	api, ok := strings.CutSuffix(h.Chat, "/chat/completions")
@@ -720,18 +720,13 @@ var ErrUnknownLocalKind = errors.New("inference: unknown local host kind")
 // NewLocal builds a host of an admitted local kind at base from the kind's
 // data: its inference wire and its models wire.
 func NewLocal(kind, base string) (*Host, error) {
-	var host *Host
-	if kind == "swarmui" {
-		host = SwarmUI(base)
-	} else {
-		k, ok := HostKindNamed(kind)
-		if !ok {
-			return nil, fmt.Errorf("%w %q", ErrUnknownLocalKind, kind)
-		}
-		var err error
-		if host, err = hostFromKind(k, base); err != nil {
-			return nil, err
-		}
+	k, ok := HostKindNamed(kind)
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ErrUnknownLocalKind, kind)
+	}
+	host, err := hostFromKind(k, base)
+	if err != nil {
+		return nil, err
 	}
 	host.Profiles = nil
 	return host, nil
@@ -749,13 +744,6 @@ func mustLocal(kind, base string) *Host {
 		return &Host{Name: kind, Base: strings.TrimRight(base, "/")}
 	}
 	return h
-}
-
-// SwarmUI is one local generation host using its documented T2I API.
-func SwarmUI(base string) *Host {
-	return &Host{Name: "swarmui", Base: strings.TrimRight(base, "/"), Chat: "/API/GenerateText2Image", Profiles: []string{ProfileImage},
-		installed: func(context.Context, *Host) ([]string, error) { return []string{"swarmui"}, nil },
-		resident:  func(context.Context, *Host) ([]string, error) { return []string{"swarmui"}, nil }}
 }
 
 func has(xs []string, x string) bool {
@@ -859,9 +847,6 @@ func hostFromKind(kind HostKind, base string) (*Host, error) {
 		h = fixedModelHost(base, "whisper", ProfileTranscription, kind.Paths[ProfileTranscription])
 	case WirePiperHTTP:
 		h = fixedModelHost(base, "piper", ProfileSpeech, kind.Paths[ProfileSpeech])
-	case "swarmui":
-		// SwarmUI's T2I API, until its kind leaves core with ComfyUI's.
-		h = SwarmUI(base)
 	default:
 		return nil, fmt.Errorf("%w %q: wire %q", ErrUnknownLocalKind, kind.Kind, kind.Wire)
 	}

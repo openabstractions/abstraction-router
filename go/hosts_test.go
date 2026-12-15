@@ -8,7 +8,7 @@ import (
 
 func TestNewLocalPreservesProtocolConstructors(t *testing.T) {
 	useCoreHostKinds(t)
-	constructors := map[string]func(string) *Host{"lemonade": Lemonade, "lmstudio": LMStudio, "ollama": Ollama, "docker-model-runner": DockerModelRunner, "foundry-local": FoundryLocal, "whispercpp": WhisperCPP, "piper": Piper, "swarmui": SwarmUI}
+	constructors := map[string]func(string) *Host{"lemonade": Lemonade, "lmstudio": LMStudio, "ollama": Ollama, "docker-model-runner": DockerModelRunner, "foundry-local": FoundryLocal, "whispercpp": WhisperCPP, "piper": Piper}
 	for kind, constructor := range constructors {
 		want := constructor("http://127.0.0.1:1234")
 		want.Profiles = nil // previous local declaration constructor behavior
