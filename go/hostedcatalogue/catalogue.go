@@ -87,7 +87,7 @@ const (
 	ThinkingBudgetParameter  = "thinking.budget_tokens"
 )
 
-var efforts = []string{"none", "low", "medium", "high"}
+var efforts = []string{"none", "low", "medium", "high", "max", "on"}
 var modalities = []string{"text", "image", "audio", "video"}
 
 // ModelFor is the documented entry of model on the fixed preset whose address

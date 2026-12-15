@@ -48,6 +48,20 @@
       "idempotency_key": "",
       "method": "ObserveHosts",
       "trait": "readonly"
+    },
+    {
+      "class": "effect",
+      "contract": "abstraction.router/residents@1",
+      "idempotency_key": "",
+      "method": "Load",
+      "trait": "idempotent"
+    },
+    {
+      "class": "effect",
+      "contract": "abstraction.router/residents@1",
+      "idempotency_key": "",
+      "method": "Unload",
+      "trait": "idempotent"
     }
   ]
 }

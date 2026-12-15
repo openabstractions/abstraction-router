@@ -13,11 +13,12 @@
 <h1>Schema</h1>
 <p class="lead">Use this reference to inspect fields, methods, accepted values and failure outcomes. For setup and working examples, start with the <a href="reference.html">API guide</a>.</p>
 <p>Definition: <code>abstraction.router</code></p>
-<nav aria-label="Schema sections" class="meta"><a href="#service-Router">Router</a> · <a href="#types">Types</a> · <a href="#structs">Fields</a> · <a href="#enums">Enumerations</a> · <a href="#constants">Constants</a> · <a href="#encoding">Encoding</a> · <a href="#refusals">Refusals</a></nav>
+<nav aria-label="Schema sections" class="meta"><a href="#service-Router">Router</a> · <a href="#service-Residents">Residents</a> · <a href="#types">Types</a> · <a href="#structs">Fields</a> · <a href="#enums">Enumerations</a> · <a href="#constants">Constants</a> · <a href="#encoding">Encoding</a> · <a href="#refusals">Refusals</a></nav>
 <h2 id="service-Router">Service <code>Router</code> <span class="tag">[DEF-S1]</span></h2>
 <p>Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router.</p>
 <p>Wire identity: <code>abstraction.router/router@1</code></p>
 <p>Handler error codes, declared by <code>router_error_codes</code>: <code>internal</code>, <code>invalid_request</code>, <code>caller_refused</code>, <code>unknown_operation</code>, <code>unavailable</code>, <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
+<p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
 <p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
 <p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
 <p>Read the modality catalogue under inventory.read without surveying hosts. limit is 1..64; cursor is at most 256 UTF-8 bytes. Empty cursor starts a listing. Continuations bind caller, runtime instance and catalogue; changed or foreign cursors give gap. Every page uses one current catalogue snapshot. Invalid bounds give invalid; policy refusal gives not_permitted and decision outage gives unavailable, with no partial disclosure.</p>
@@ -52,6 +53,23 @@
 <li>Argument 1: <code>string</code> <code>after</code> (required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
 <li>Argument 2: <code>i64</code> <code>wait_ms</code> (required; range 0..30000; refusal <code>bad_value</code>, including zero/false/empty)</li>
 </ul>
+<h2 id="service-Residents">Service <code>Residents</code> <span class="tag">[DEF-S1]</span></h2>
+<p>Load and free the models hosts hold, for the Panel&#39;s Models page and any caller its rights allow. Every call asks the configured rights decision with no cached permit; with none every call is forbidden.</p>
+<p>Wire identity: <code>abstraction.router/residents@1</code></p>
+<p>Handler error codes, declared by <code>router_error_codes</code>: <code>internal</code>, <code>invalid_request</code>, <code>caller_refused</code>, <code>unknown_operation</code>, <code>unavailable</code>, <code>forbidden</code>. Generated bindings name each as a ServiceErrorCode member beside the dispatcher's own codes.</p>
+<p>Multiple services share this namespace. Generated ServiceName (Go) and service_name (C++/Python) validate the request envelope and version before returning its service identity for routing. Go ServiceMethod returns the service and method routing pair through the same strict decoder, exposing no arguments. The selected generated dispatcher validates the method and typed arguments; these selectors do not authorize callers or establish a handler outcome.</p>
+<p>Frames carry version, service, method and typed arguments. Transport owns framing, associated exchanges, deadlines and connections. Unknown version/service/method and malformed arguments are rejected before invoking a handler. One-way WriteFrame success means local submission, not remote acceptance or persistence.</p>
+<p>Request-response methods use ExchangeFrame. Replies carry version, service, method, ok and payload; success payload contains typed value (or an empty object for void). Error payload contains nonempty code and message, which may be empty. ServiceError preserves unknown codes. Unexpected handler failures become internal without private details; invalid results become invalid_result. Clients validate reply identity and result before exposing it. A malformed frame or transport failure remains a local error; the transport must associate each response with its exchange. C++ dispatchers are pure protocol bindings, not listening servers.</p>
+<p>Load model on host as a request for it would, and keep it loaded until its memory is needed (MODELHOST-H8). Holders of the memory it needs are asked to yield at the end of their running calls. The call waits for the load to finish within the caller&#39;s time; past it the load goes on and the answer is loading. A model already loaded answers loaded. A host named &lt;remote&gt;/&lt;host&gt; is asked on that runtime. Gated by abstraction.router/resident.load on resource abstraction.router/residents@1.</p>
+<h3><code>Load</code></h3><p><code>request-response</code> <code>ResidentChange</code> · idempotent <span class="tag">[DEF-S3]</span></p><ul>
+<li>Argument 1: <code>string</code> <code>host</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>model</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
+<p>Free the memory model holds on host. OA&#39;s model host waits until no call uses the model, saves each conversation, then stops it; calls that arrive meanwhile wait and load it again afterwards. A stock server is sent its wire&#39;s unload after the router&#39;s own calls to that model end. The call waits within the caller&#39;s time; past it the stop goes on and the answer is unloading. A host named &lt;remote&gt;/&lt;host&gt; is asked on that runtime. Gated by abstraction.router/resident.unload on resource abstraction.router/residents@1.</p>
+<h3><code>Unload</code></h3><p><code>request-response</code> <code>ResidentChange</code> · idempotent</p><ul>
+<li>Argument 1: <code>string</code> <code>host</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+<li>Argument 2: <code>string</code> <code>model</code> (required; length 1..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code>, including zero/false/empty)</li>
+</ul>
 <h2 id="encoding">Encoding <span class="tag">[DEF-E1]</span></h2>
 <div class="wrap"><table>
 <thead><tr><th>setting</th><th>value</th><th>rule</th></tr></thead>
@@ -69,7 +87,7 @@
 <div class="wrap"><table>
 <thead><tr><th>kind</th><th>types</th></tr></thead>
 <tbody>
-<tr><td>built in</td><td><code>AvailabilityCause</code> <code>ContextSource</code> <code>EngineCause</code> <code>HostsObservationOutcome</code> <code>ModalityOutcome</code> <code>OfferOutcome</code> <code>Placement</code> <code>ReasoningEffort</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
+<tr><td>built in</td><td><code>AvailabilityCause</code> <code>ContextSource</code> <code>EngineCause</code> <code>HostsObservationOutcome</code> <code>ModalityOutcome</code> <code>OfferOutcome</code> <code>Placement</code> <code>ReasoningEffort</code> <code>ResidentOutcome</code> <code>bool</code> <code>i64</code> <code>string</code></td></tr>
 <tr><td>declared below</td><td><code>Caller</code> <code>Decision</code> <code>HostAllowance</code> <code>ModelCapabilities</code> <code>Observation</code> <code>ReasoningSupport</code></td></tr>
 <tr><td>container <span class="tag">[DEF-T3]</span></td><td><code>list&lt;ReasoningEffort&gt;</code> <code>list&lt;string&gt;</code></td></tr>
 <tr><td>repeated record <span class="tag">[DEF-A9]</span></td><td><code>list&lt;Alias&gt;</code> <code>list&lt;Ask&gt;</code> <code>list&lt;Component&gt;</code> <code>list&lt;Engine&gt;</code> <code>list&lt;Family&gt;</code> <code>list&lt;HostKind&gt;</code> <code>list&lt;HostProbe&gt;</code> <code>list&lt;HostState&gt;</code> <code>list&lt;ModelEngine&gt;</code> <code>list&lt;ModelObject&gt;</code> <code>list&lt;Offer&gt;</code> <code>list&lt;ResidentModel&gt;</code> <code>list&lt;Voice&gt;</code></td></tr>
@@ -259,6 +277,7 @@
 <tr><td>5</td><td><code>unload_at</code></td><td><code>timestamp</code></td><td>optional · omitted when zero</td><td>—</td></tr>
 <tr><td>6</td><td><code>loaded_by</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..16 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
 <tr><td>7</td><td><code>load_reason</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..256 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>8</td><td><code>unloadable</code></td><td><code>bool</code></td><td>optional · omitted when zero</td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-HostState"><code>HostState</code></h3>
 <p class="meta">unknown fields <code>grant</code></p>
@@ -428,6 +447,17 @@
 <tr><td>1</td><td><code>outcome</code></td><td><code>HostsObservationOutcome</code></td><td>required</td><td>—</td></tr>
 <tr><td>2</td><td><code>next</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
 </tbody></table></div>
+<h3 id="struct-ResidentChange"><code>ResidentChange</code></h3>
+<p class="meta">unknown fields <code>grant</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>field</th><th>type</th><th>presence</th><th>named elsewhere</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>outcome</code></td><td><code>ResidentOutcome</code></td><td>required</td><td>—</td></tr>
+<tr><td>2</td><td><code>host</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>3</td><td><code>model</code></td><td><code>string</code></td><td>required; length ..256 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>4</td><td><code>freed</code></td><td><code>i64</code></td><td>optional · omitted when zero; range 0..9223372036854775807; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>5</td><td><code>reason</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..200 UTF-8 bytes; pattern no_control; refusal <code>bad_value</code></td><td>—</td></tr>
+</tbody></table></div>
 <h2 id="enums">Enumerations <span class="tag">[DEF-T5]</span></h2>
 <p>Enum fields carry JSON strings containing exact member wire spellings, never numeric IDs. Unknown names are preserved with grant and refused as bad_enum with refuse on read and write. Optional absent fields preserve presence separately from an empty string.</p>
 <p class="meta">An enumeration is a closed vocabulary of wire names, and each one says on its own what a reader does with a member it has never heard of <span class="tag">[DEF-A5]</span>.</p>
@@ -440,6 +470,8 @@
 <tr><td>2</td><td><code>low</code></td><td><code>low</code></td></tr>
 <tr><td>3</td><td><code>medium</code></td><td><code>medium</code></td></tr>
 <tr><td>4</td><td><code>high</code></td><td><code>high</code></td></tr>
+<tr><td>5</td><td><code>max</code></td><td><code>max</code></td></tr>
+<tr><td>6</td><td><code>on</code></td><td><code>on</code></td></tr>
 </tbody></table></div>
 <h3 id="enum-EngineCause"><code>EngineCause</code></h3>
 <p class="meta">a member this reader does not know is <code>grant</code></p>
@@ -519,6 +551,24 @@
 <tr><td>4</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
 <tr><td>5</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
 <tr><td>6</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+</tbody></table></div>
+<h3 id="enum-ResidentOutcome"><code>ResidentOutcome</code></h3>
+<p class="meta">a member this reader does not know is <code>grant</code></p>
+<div class="wrap"><table>
+<thead><tr><th>id</th><th>member</th><th>wire</th></tr></thead>
+<tbody>
+<tr><td>1</td><td><code>loaded</code></td><td><code>loaded</code></td></tr>
+<tr><td>2</td><td><code>loading</code></td><td><code>loading</code></td></tr>
+<tr><td>3</td><td><code>unloaded</code></td><td><code>unloaded</code></td></tr>
+<tr><td>4</td><td><code>unloading</code></td><td><code>unloading</code></td></tr>
+<tr><td>5</td><td><code>not_loaded</code></td><td><code>not_loaded</code></td></tr>
+<tr><td>6</td><td><code>insufficient</code></td><td><code>insufficient</code></td></tr>
+<tr><td>7</td><td><code>kept</code></td><td><code>kept</code></td></tr>
+<tr><td>8</td><td><code>unsupported</code></td><td><code>unsupported</code></td></tr>
+<tr><td>9</td><td><code>unknown</code></td><td><code>unknown</code></td></tr>
+<tr><td>10</td><td><code>invalid</code></td><td><code>invalid</code></td></tr>
+<tr><td>11</td><td><code>forbidden</code></td><td><code>forbidden</code></td></tr>
+<tr><td>12</td><td><code>unavailable</code></td><td><code>unavailable</code></td></tr>
 </tbody></table></div>
 <h2 id="constants">Constants <span class="tag">[DEF-A6]</span></h2>
 <div class="wrap"><table>

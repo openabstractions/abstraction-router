@@ -109,6 +109,17 @@ func (r *Router) SetHeldDemand(fn func()) {
 	r.heldDemand.Store(&fn)
 }
 
+// SetListGate installs fn, which every model list read waits on before it
+// reads: the runtime's refreshes and edits that are running end first. Its
+// error, at the caller's deadline, is the read's error. A nil fn removes it.
+func (r *Router) SetListGate(fn func(context.Context) error) {
+	if fn == nil {
+		r.listGate.Store(nil)
+		return
+	}
+	r.listGate.Store(&fn)
+}
+
 // SetHeldRead installs fn, which a fresh Models read calls before its
 // survey: the inventory owner reads the stores again and calls SetHeld
 // before fn returns, or returns when ctx ends. A nil fn removes it.

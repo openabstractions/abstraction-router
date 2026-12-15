@@ -359,8 +359,9 @@ ruling 2026-11-24, 26).** `HostState.residents` holds one `ResidentModel` per
 model in `resident` whose host reports facts for it. `cards` uses
 abstraction.resource's `card:<n>` names, one per card the model occupies.
 `unload_at` is when the host unloads the model if nothing uses it:
-`last_used` plus the holder's idle time for OA's model host, and Ollama's
-`expires_at` for an Ollama host; it is omitted for a pinned model. Each host
+`last_used` plus the `--idle` an operator set for OA's model host, and
+Ollama's `expires_at` for an Ollama host; it is omitted for a pinned model and
+for a resident with no idle deadline (MODELHOST-H8). Each host
 adapter fills what its host reports and omits the rest. `loaded_by` is `oa`
 when OA loaded the model and lent it to the engine, and `engine` when the
 engine read the model file, with `load_reason` the one-line reason (ruling
@@ -387,8 +388,8 @@ takes and gives: input and output modalities (`text`, `image`, `audio`,
 `tools_required` and `tools_parallel` (architect ruling 2026-11-22 review,
 ruling 4: a strict tool's arguments held to its schema, a `required` or
 named tool choice honoured, parallel tool calls taken), its `reasoning` controls (the
-efforts it answers to, approximated ones included, whether it takes a
-budget, and its default effort), the `chat@3` extension names it takes and,
+levels it has as its own, a level the model reads as another one left out,
+whether it takes a budget, and its default effort), the `chat@3` extension names it takes and,
 for a speech alias, its `voices` (architect ruling 2026-11-22,
 SPEECH-VOICE-DISCOVERY): each voice's `id`, which `speech@1`
 `SpeechRequest.voice` takes, its display `name` and its BCP 47 `languages`.
@@ -542,6 +543,49 @@ which program asked for which model and what it was sent to, read under
 `abstraction.router/inventory.read`. A server sees one request; only the
 router sees who caused a load.
 
+## Residents
+
+`abstraction.router/residents@1` changes which models a host holds in
+memory: `Load` and `Unload` of one model on one host, answered with a
+`ResidentChange`. `ResidentModel.unloadable` is true on a row `Unload`
+can free.
+
+- **[ROUTE-R1] Load and Unload act through the host's own path.** For OA's
+  model host, Unload raises a yield request on the model's lease in the
+  runtime's lease book with reason `person:unload`. A lent model's request
+  goes to its holding's group, borrowers first. Load admits the model as a
+  request would (RES-L9) and asks holders to yield as `Acquire` does. For a
+  stock server, Load and Unload use its `models_wire`'s documented load and
+  unload. A wire with no documented unload answers `unsupported`.
+- **[ROUTE-R2] Nothing is cut off.** An unload never stops a call in
+  progress. OA's model host stops at its next request boundary (RES-L3)
+  and saves each conversation first (MODELHOST-W1). The router sends a
+  stock server's unload after every call it forwarded to that model ends.
+  The stop's cause `person:unload` and the bytes it freed go in the host's
+  log.
+- **[ROUTE-R3] A paired computer decides its own.** A host named
+  `<remote>/<host>` is changed by the remote runtime's own `residents@1`
+  over the remote transport. The receiving runtime decides
+  `abstraction.router/resident.load` or `resident.unload` for the
+  canonical pinned-key remote subject, as ROUTE-S4 does for its views. An
+  absent policy refuses, and the row reads "<Computer> has not allowed this
+  computer to change its models."
+- **[ROUTE-R4] Rights.** `abstraction.router/resident.load` and
+  `abstraction.router/resident.unload` name the resource
+  `abstraction.router/residents@1`, the service itself, and no host binding
+  enters them. Operator programs, the console image included, hold both by
+  installation; the question presenter holds neither. Any other app meets
+  the first-use question, "<App> wants to free the memory models use on
+  this computer" or "<App> wants to load models on this computer", and its
+  answer persists. Load, and Unload within the keep switch of RES-L3, are
+  standing acts. Unload past the keep switch is the person's alone: the
+  Panel window acts directly, and every other caller is held for one
+  question. The book's request names the caller's program, and its reason
+  is `unload:person <program>` for the person and `unload:app <program>`
+  for every other caller (resource `yield_causes`). One open unload per
+  model; a later one joins it, and the person's raises an app's open
+  unload to the person's cause from that moment.
+
 ## Outcomes
 
 **[ROUTE-E1] `Pick` answers with one outcome word.** The outcome MUST be
@@ -678,5 +722,12 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
   (`conformance/clients/rust_capabilities`) clients have Windows proofs
   only. The Python router client is generated and unproven.
 - All-platform validation is not established.
+- `residents@1` (2026-12-22): Unload frees OA's model host's models.
+  Load answers `unsupported`; stock servers' unload and paired computers'
+  hosts (ROUTE-R3) are not built. Until operatorRoute is on this base,
+  Unload past the keep switch is the Panel window's alone, and another
+  caller reads `forbidden` with "Use the OpenAbstractions Panel for this."
+  The Activity line of a standing act is not written yet. The end of the
+  residency holding MODELHOST-H8 names is not proven.
 - The framed Go and C++ clients generated over Thrift are a development
   surface; they carry no cross-language conformance run of their own yet.

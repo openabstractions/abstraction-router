@@ -244,6 +244,9 @@ type ResidentModel struct {
 	UnloadAt   time.Time `json:"unload_at,omitzero"`
 	LoadedBy   string    `json:"loaded_by,omitempty"`
 	LoadReason string    `json:"load_reason,omitempty"`
+	// Unloadable is residents@1 Unload's reach: true when it can free this
+	// model (router.thrift ResidentModel unloadable).
+	Unloadable bool `json:"unloadable,omitempty"`
 }
 
 // The values of ResidentModel.LoadedBy (router.thrift ResidentModel

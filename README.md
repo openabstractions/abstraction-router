@@ -299,6 +299,8 @@ This reference records compiled receiving support; RIGHTS.json names the compila
 | Action | Resource profile | Owning operations | First-use targets | Compiled receiver |
 |---|---|---|---|---|
 | `abstraction.router/inventory.read` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/router@1#Models`, `abstraction.router/router@1#Hosts`, `abstraction.router/router@1#ObserveHosts`, `abstraction.router/router@1#Offer`, `abstraction.router/router@1#ObserveOffer`, `abstraction.model/catalog@1#Fit`, `abstraction.model/catalog@1#FitRecipes` | Legacy `exact` | served in compiled context |
+| `abstraction.router/resident.load` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/residents@1#Load` | Legacy `exact` | served in compiled context |
+| `abstraction.router/resident.unload` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/residents@1#Unload` | Legacy `exact` | served in compiled context |
 | `abstraction.router/route` | `abstraction.rights/legacy-exact-string@1` | `abstraction.router/router@1#Pick` | `none` | served in compiled context |
 
 <!-- END GENERATED PERMISSION DEFINITIONS -->

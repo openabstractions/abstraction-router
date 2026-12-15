@@ -28,6 +28,7 @@ type Host struct {
 	serving     bool
 	policy      Policy
 	hostListing HostListing
+	residents   Residents
 	OnError     func(error)
 	// OnStopped is called when admission stops. Assign it before Serve.
 	OnStopped func()
@@ -42,19 +43,18 @@ const (
 // Actions a Policy receives, and the resource each names.
 const (
 	// ActionInventory covers Models, Hosts and Offer; its resource is
-	// ResourceInventory (CONTRACT.md ROUTE-A2; VISION ROUTE-D8 "read under
-	// inventory.read").
+	// ResourceInventory.
 	ActionInventory   = admission.ActionInventory
 	ResourceInventory = admission.ResourceInventory
-	// ActionRoute covers Pick; its resource is ResourceRoutes for every model
-	// (research/rights-defaults/DECISION.md §1). The per-host switch is
+	// ActionRoute covers Pick; its resource is ResourceRoutes for every model.
+	// The per-host switch is
 	// inference complete on host:<name>.
 	ActionRoute    = admission.ActionRoute
 	ResourceRoutes = admission.ResourceRoutes
 )
 
 // actionNamespace is the namespace every router action belongs to; the host
-// designates the policy it installs for it (RIGHTS-A7).
+// designates the policy it installs for it.
 const actionNamespace = admission.Namespace
 
 // Policy authorizes one router operation for the rechecked bound caller. It
@@ -81,10 +81,10 @@ func (h *Host) EnableHostListing(check HostListing) error {
 var ErrPolicyUnavailable = gate.ErrUnavailable
 
 // EnablePolicy narrows every operation to callers the policy authorizes.
-// Configure it before Serve. Without it every operation reads unavailable
-// (ROUTE-E2, ROUTE-E3): a missing policy is never a permit. The installed
+// Configure it before Serve. Without it every operation reads unavailable:
+// a missing policy is never a permit. The installed
 // policy is designated for the router's namespace and refuses every action
-// outside it (RIGHTS-A7).
+// outside it.
 func (h *Host) EnablePolicy(policy Policy) error {
 	h.lifecycle.Lock()
 	defer h.lifecycle.Unlock()
@@ -128,7 +128,7 @@ func (h *Host) Serve(ctx context.Context) error {
 		return errors.New("router service: host already served")
 	}
 	h.serving = true
-	policy := h.policy
+	policy, residents := h.policy, h.residents
 	h.lifecycle.Unlock()
 	stop := context.AfterFunc(ctx, func() { _ = h.Close() })
 	defer stop()
@@ -168,9 +168,14 @@ func (h *Host) Serve(ctx context.Context) error {
 			if err == nil {
 				requestCtx, cancel := context.WithTimeout(callCtx, observeCallBudget)
 				defer cancel()
-				dispatch := wire.RouterDispatcher{Handler: (&receiver{provider: h.router, call: call, policy: policy, hostListing: h.hostListing, ctx: requestCtx, serve: callCtx}).views()}
+				answer := &receiver{provider: h.router, call: call, policy: policy, hostListing: h.hostListing, residents: residents, ctx: requestCtx, serve: callCtx}
+				dispatch := &wire.RouterDispatcher{Handler: answer.views()}
+				// residents@1 runs in the caller's own time.
+				changes := &wire.ResidentsDispatcher{HandlerFor: func(ctx context.Context) wire.Residents {
+					return residentsReceiver{receiver: &receiver{provider: h.router, call: call, policy: policy, ctx: ctx}, residents: residents, ctx: ctx}
+				}}
 				var response []byte
-				response, err = dispatch.ExchangeFrame(call.Frame)
+				response, err = wire.ServeEndpointContext(callCtx, call.Frame, "openabstractions", "", dispatch, changes)
 				if err == nil {
 					err = call.Reply(response)
 				}
@@ -187,7 +192,9 @@ type receiver struct {
 	call        *listen.FramedCall
 	policy      Policy
 	hostListing HostListing
-	ctx         context.Context
+	// residents marks the rows residents@1 Unload can free (unloadable).
+	residents Residents
+	ctx       context.Context
 	// serve outlives one call's ordinary deadline: ObserveOffer waits from
 	// it for up to its wait plus observeCallBudget.
 	serve context.Context
@@ -197,8 +204,7 @@ type receiver struct {
 // the ordinary call's time to read and answer.
 const observeCallBudget = 10 * time.Second
 
-// opRight is the right each served operation decides (CONTRACT.md
-// ROUTE-A2): reading what exists, offers included, decides inventory.read;
+// opRight is the right each served operation decides: reading what exists, offers included, decides inventory.read;
 // only a routing decision decides route. Any other operation is refused, so a
 // later operation never inherits a read right by default.
 func opRight(op string) (action, resource string, known bool) {
@@ -211,7 +217,7 @@ func opRight(op string) (action, resource string, known bool) {
 	return "", "", false
 }
 
-// offerOp says whether op is answered and gated as Offer is (ROUTE-A2).
+// offerOp says whether op is answered and gated as Offer is.
 func offerOp(op string) bool { return op == router.OpOffer || op == router.OpObserveOffer }
 
 // replyMargin is the part of a call's deadline kept for writing the reply, so
@@ -310,6 +316,7 @@ func (r *receiver) answer(request router.Request) (router.Response, error) {
 		if out, err = r.listHosts(ctx, out); err != nil {
 			return router.Response{}, err
 		}
+		r.markUnloadable(out.Hosts)
 	}
 	if offerOp(request.Op) {
 		return out, providerOfferResponseError(out)
@@ -420,7 +427,7 @@ func toWireHostState(h router.HostState) wire.HostState {
 // wire.ResidentModel; LastUsed and UnloadAt format as timestamps and a zero
 // time stays omitted.
 func toWireResidentModel(m router.ResidentModel) wire.ResidentModel {
-	out := wire.ResidentModel{Model: m.Model, Cards: m.Cards, Bytes: m.Bytes, LoadedBy: m.LoadedBy, LoadReason: m.LoadReason}
+	out := wire.ResidentModel{Model: m.Model, Cards: m.Cards, Bytes: m.Bytes, LoadedBy: m.LoadedBy, LoadReason: m.LoadReason, Unloadable: m.Unloadable}
 	if !m.LastUsed.IsZero() {
 		out.LastUsed = wire.FormatTimestamp(m.LastUsed)
 	}

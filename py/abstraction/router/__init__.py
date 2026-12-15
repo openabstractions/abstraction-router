@@ -45,7 +45,12 @@ from ._codec import (
     ReasoningEffort,
     ReasoningSupport,
     Refusal,
+    ResidentChange,
     ResidentModel,
+    ResidentOutcome,
+    Residents,
+    ResidentsClient,
+    ResidentsDispatcher,
     Router,
     RouterClient,
     RouterDispatcher,
@@ -59,6 +64,7 @@ from ._codec import (
     encode,
     from_json,
     serve_endpoint,
+    service_name,
     to_json,
 )
 
@@ -105,7 +111,12 @@ __all__ = [
     "ReasoningEffort",
     "ReasoningSupport",
     "Refusal",
+    "ResidentChange",
     "ResidentModel",
+    "ResidentOutcome",
+    "Residents",
+    "ResidentsClient",
+    "ResidentsDispatcher",
     "Router",
     "RouterClient",
     "RouterDispatcher",
@@ -119,6 +130,7 @@ __all__ = [
     "encode",
     "from_json",
     "serve_endpoint",
+    "service_name",
     "to_json",
 ]
 

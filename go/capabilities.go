@@ -38,10 +38,9 @@ const (
 	// ReasoningThinkingBudget sends an Anthropic thinking budget of
 	// Budgets[effort] tokens; none disables thinking.
 	ReasoningThinkingBudget = "thinking.budget_tokens"
-	// ReasoningLlamaCpp sends reasoning_effort and, for a budget,
-	// reasoning_budget_tokens to a llama.cpp engine behind modelhost, which
-	// turns none into thinking off and every other effort into a bounded
-	// budget (modelhost reserveAnswer).
+	// ReasoningLlamaCpp is a llama.cpp model with a thinking switch and no
+	// levels: chat_template_kwargs.enable_thinking false for none, true for
+	// every other effort, and reasoning_budget_tokens for a named budget.
 	ReasoningLlamaCpp = "llama.cpp"
 )
 
@@ -61,10 +60,11 @@ const (
 	ExtensionLlamaCppReasoningBudget = "llama.cpp/reasoning_budget"
 )
 
-var reasoningEfforts = []string{"none", "low", "medium", "high"}
+var reasoningEfforts = []string{"none", "low", "medium", "high", "max", "on"}
 
-// Support is the ReasoningSupport a control advertises: every level the host
-// keeps as its own word, whether it takes a budget, and its default effort.
+// Support is the ReasoningSupport a control advertises: the levels the model
+// has as its own, whether it takes a budget, and its default effort. A word
+// the host reads as another one is left out.
 func (c ReasoningControl) Support() *ReasoningSupport {
 	s := &ReasoningSupport{Efforts: []ReasoningEffort{}}
 	for _, effort := range reasoningEfforts {
@@ -75,7 +75,7 @@ func (c ReasoningControl) Support() *ReasoningSupport {
 		case ReasoningThinkingBudget:
 			take = effort == "none" || c.Budgets[effort] > 0
 		case ReasoningLlamaCpp:
-			take = effort == "none" || c.Budgets[effort] > 0
+			take = effort == "none" || effort == "on"
 		}
 		if take {
 			s.Efforts = append(s.Efforts, ReasoningEffort(effort))

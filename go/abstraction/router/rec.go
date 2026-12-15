@@ -213,11 +213,13 @@ const (
 	ReasoningEffortLow    ReasoningEffort = "low"
 	ReasoningEffortMedium ReasoningEffort = "medium"
 	ReasoningEffortHigh   ReasoningEffort = "high"
+	ReasoningEffortMax    ReasoningEffort = "max"
+	ReasoningEffortOn     ReasoningEffort = "on"
 )
 
 // ReasoningEffortValues returns every member of ReasoningEffort in declaration order, in a new slice.
 func ReasoningEffortValues() []ReasoningEffort {
-	return []ReasoningEffort{ReasoningEffortNone, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh}
+	return []ReasoningEffort{ReasoningEffortNone, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortMax, ReasoningEffortOn}
 }
 
 // IsKnown reports whether v is a declared member of ReasoningEffort.
@@ -226,7 +228,7 @@ func (v ReasoningEffort) IsKnown() bool { return v.Known() }
 // Known reports whether v is a member of ReasoningEffort.
 func (v ReasoningEffort) Known() bool {
 	switch v {
-	case ReasoningEffortNone, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh:
+	case ReasoningEffortNone, ReasoningEffortLow, ReasoningEffortMedium, ReasoningEffortHigh, ReasoningEffortMax, ReasoningEffortOn:
 		return true
 	}
 	return false
@@ -790,6 +792,43 @@ func (v HostsObservationOutcome) IsKnown() bool { return v.Known() }
 func (v HostsObservationOutcome) Known() bool {
 	_, ok := v.WireName()
 	return ok
+}
+
+// ResidentOutcome is an open vocabulary: a reader keeps a word it has never heard, so
+// a value may be none of the constants below. ResidentOutcome(word) and string(v)
+// convert between the raw word and the vocabulary.
+type ResidentOutcome string
+
+const (
+	ResidentOutcomeLoaded       ResidentOutcome = "loaded"
+	ResidentOutcomeLoading      ResidentOutcome = "loading"
+	ResidentOutcomeUnloaded     ResidentOutcome = "unloaded"
+	ResidentOutcomeUnloading    ResidentOutcome = "unloading"
+	ResidentOutcomeNotLoaded    ResidentOutcome = "not_loaded"
+	ResidentOutcomeInsufficient ResidentOutcome = "insufficient"
+	ResidentOutcomeKept         ResidentOutcome = "kept"
+	ResidentOutcomeUnsupported  ResidentOutcome = "unsupported"
+	ResidentOutcomeUnknown      ResidentOutcome = "unknown"
+	ResidentOutcomeInvalid      ResidentOutcome = "invalid"
+	ResidentOutcomeForbidden    ResidentOutcome = "forbidden"
+	ResidentOutcomeUnavailable  ResidentOutcome = "unavailable"
+)
+
+// ResidentOutcomeValues returns every member of ResidentOutcome in declaration order, in a new slice.
+func ResidentOutcomeValues() []ResidentOutcome {
+	return []ResidentOutcome{ResidentOutcomeLoaded, ResidentOutcomeLoading, ResidentOutcomeUnloaded, ResidentOutcomeUnloading, ResidentOutcomeNotLoaded, ResidentOutcomeInsufficient, ResidentOutcomeKept, ResidentOutcomeUnsupported, ResidentOutcomeUnknown, ResidentOutcomeInvalid, ResidentOutcomeForbidden, ResidentOutcomeUnavailable}
+}
+
+// IsKnown reports whether v is a declared member of ResidentOutcome.
+func (v ResidentOutcome) IsKnown() bool { return v.Known() }
+
+// Known reports whether v is a member of ResidentOutcome.
+func (v ResidentOutcome) Known() bool {
+	switch v {
+	case ResidentOutcomeLoaded, ResidentOutcomeLoading, ResidentOutcomeUnloaded, ResidentOutcomeUnloading, ResidentOutcomeNotLoaded, ResidentOutcomeInsufficient, ResidentOutcomeKept, ResidentOutcomeUnsupported, ResidentOutcomeUnknown, ResidentOutcomeInvalid, ResidentOutcomeForbidden, ResidentOutcomeUnavailable:
+		return true
+	}
+	return false
 }
 
 // ServiceErrorCode is an open vocabulary: a reader keeps a word it has never heard, so
@@ -1450,10 +1489,10 @@ type Observation struct {
 	CacheAgeMs int64
 }
 
-// The reasoning controls a model takes. efforts are the chat@3 effort words it
-// answers to, approximated ones included; budget is true when it also takes a
-// reasoning token budget; default_effort is what it reasons at when the caller
-// names none.
+// The reasoning controls a model takes. efforts are the levels the model has as
+// its own; a level the host reads as another one is left out; budget is true
+// when it also takes a reasoning token budget; default_effort is what it
+// reasons at when the caller names none.
 type ReasoningSupport struct {
 	Efforts       []ReasoningEffort
 	Budget        bool
@@ -1632,9 +1671,10 @@ type ModelsSnapshot struct {
 // other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
 // the model and lent it to the engine, and engine when the engine read the
 // model file itself; load_reason is then the one-line reason the loan was not
-// made. Each host adapter fills what its host reports and omits the rest.
-// Display data; abstraction.resource/table@1 stays the authority for holds and
-// accounting.
+// made. unloadable is true when residents@1 Unload can free this model: OA's
+// model host, or a wire with an unload. Each host adapter fills what its host
+// reports and omits the rest. Display data; abstraction.resource/table@1 stays
+// the authority for holds and accounting.
 type ResidentModel struct {
 	Model      string
 	Cards      []string
@@ -1643,6 +1683,7 @@ type ResidentModel struct {
 	UnloadAt   string
 	LoadedBy   string
 	LoadReason string
+	Unloadable bool
 }
 
 // residents details each resident model its host reports facts for: its cards,
@@ -1849,6 +1890,23 @@ type HostsObservation struct {
 	Next    string
 }
 
+// The answer to Load or Unload. loaded and unloaded mean done. loading and
+// unloading mean the change goes on after the caller's time ended, and Hosts
+// shows its end. not_loaded answers Unload for a model the host does not hold.
+// insufficient means the memory a load needs is held by programs that are never
+// asked (RES-L3), and reason names the program holding most of it. kept means
+// the person keeps the memory of the app the change would ask (RES-L3's
+// switch). unsupported means the host's wire has no load or unload. freed is
+// the bytes the resource's total fell by on unloaded. reason is display-grade
+// text, never a path.
+type ResidentChange struct {
+	Outcome ResidentOutcome
+	Host    string
+	Model   string
+	Freed   int64
+	Reason  string
+}
+
 // The one refusal record every OA service carries beside a refusing outcome
 // (RIGHTS-E3; conventions CONV-E4). source names the authority that refused:
 // rights, credentials, license, terms, identity or os. decision is denied for
@@ -1957,6 +2015,16 @@ type oaRouterObserveHostsArguments struct {
 	WaitMs int64
 }
 
+type oaResidentsLoadArguments struct {
+	Host  string
+	Model string
+}
+
+type oaResidentsUnloadArguments struct {
+	Host  string
+	Model string
+}
+
 type oaServiceFrame struct {
 	Version   int32
 	Service   string
@@ -2004,6 +2072,14 @@ type oaRouterObserveOfferResult struct {
 
 type oaRouterObserveHostsResult struct {
 	Value HostsObservation
+}
+
+type oaResidentsLoadResult struct {
+	Value ResidentChange
+}
+
+type oaResidentsUnloadResult struct {
+	Value ResidentChange
 }
 
 func encHostAllowance(out []byte, v *HostAllowance, depth int) []byte {
@@ -2870,6 +2946,18 @@ func encResidentModel(out []byte, v *ResidentModel, depth int) []byte {
 		out = esc(out, "load_reason")
 		out = append(out, ':', ' ')
 		out = esc(out, v.LoadReason)
+	}
+	if v.Unloadable {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "unloadable")
+		out = append(out, ':', ' ')
+		if v.Unloadable {
+			out = append(out, 't', 'r', 'u', 'e')
+		} else {
+			out = append(out, 'f', 'a', 'l', 's', 'e')
+		}
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -3759,6 +3847,63 @@ func encHostsObservation(out []byte, v *HostsObservation, depth int) []byte {
 	return append(out, '}')
 }
 
+func encResidentChange(out []byte, v *ResidentChange, depth int) []byte {
+	if n := len(v.Host); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Model); n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if v.Freed < 0 || v.Freed > 9223372036854775807 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	if n := len(v.Reason); n > 200 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Reason {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "outcome")
+	out = append(out, ':', ' ')
+	out = esc(out, string(v.Outcome))
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "host")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Host)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "model")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Model)
+	if v.Freed != 0 {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "freed")
+		out = append(out, ':', ' ')
+		out = num(out, v.Freed)
+	}
+	if v.Reason != "" {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "reason")
+		out = append(out, ':', ' ')
+		out = esc(out, v.Reason)
+	}
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encEndpointRefusalDetail(out []byte, v *EndpointRefusalDetail, depth int) []byte {
 	if depth < 0 || depth >= 64 {
 		panic(&Refusal{Word: "depth_exceeded"})
@@ -4242,6 +4387,74 @@ func encOARouterObserveHostsArguments(out []byte, v *oaRouterObserveHostsArgumen
 	return append(out, '}')
 }
 
+func encOAResidentsLoadArguments(out []byte, v *oaResidentsLoadArguments, depth int) []byte {
+	if n := len(v.Host); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Host {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Model); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Model {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "host")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Host)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "model")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Model)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAResidentsUnloadArguments(out []byte, v *oaResidentsUnloadArguments, depth int) []byte {
+	if n := len(v.Host); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Host {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	if n := len(v.Model); n < 1 || n > 256 {
+		panic(&Refusal{Word: "bad_value", Offset: 0})
+	}
+	for _, c := range v.Model {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			panic(&Refusal{Word: "bad_value", Offset: 0})
+		}
+	}
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "host")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Host)
+	out = append(out, ',')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "model")
+	out = append(out, ':', ' ')
+	out = esc(out, v.Model)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
 func encOAServiceFrame(out []byte, v *oaServiceFrame, depth int) []byte {
 	out = append(out, '{')
 	out = append(out, '\n')
@@ -4417,6 +4630,30 @@ func encOARouterObserveHostsResult(out []byte, v *oaRouterObserveHostsResult, de
 	out = esc(out, "value")
 	out = append(out, ':', ' ')
 	out = encHostsObservation(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAResidentsLoadResult(out []byte, v *oaResidentsLoadResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encResidentChange(out, &v.Value, depth+1)
+	out = append(out, '\n')
+	out = pad(out, depth)
+	return append(out, '}')
+}
+
+func encOAResidentsUnloadResult(out []byte, v *oaResidentsUnloadResult, depth int) []byte {
+	out = append(out, '{')
+	out = append(out, '\n')
+	out = pad(out, depth+1)
+	out = esc(out, "value")
+	out = append(out, ':', ' ')
+	out = encResidentChange(out, &v.Value, depth+1)
 	out = append(out, '\n')
 	out = pad(out, depth)
 	return append(out, '}')
@@ -7008,6 +7245,16 @@ func (r *reader) decodeResidentModel() (*ResidentModel, error) {
 					return nil, err
 				}
 				v.LoadReason = x
+			case "unloadable":
+				if seen&128 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 128
+				x, err := r.boolean()
+				if err != nil {
+					return nil, err
+				}
+				v.Unloadable = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -8922,6 +9169,132 @@ func (r *reader) decodeHostsObservation() (*HostsObservation, error) {
 	return v, nil
 }
 
+func (r *reader) decodeResidentChange() (*ResidentChange, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &ResidentChange{}
+	var unknownKeys map[string]bool
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "outcome":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Outcome = ResidentOutcome(x)
+			case "host":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Host = x
+			case "model":
+				if seen&4 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 4
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Model = x
+			case "freed":
+				if seen&8 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 8
+				x, err := r.integer(-9223372036854775808, 9223372036854775807)
+				if err != nil {
+					return nil, err
+				}
+				v.Freed = x
+			case "reason":
+				if seen&16 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 16
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Reason = x
+			default:
+				if unknownKeys[key] {
+					return nil, r.refuse("duplicate_key")
+				}
+				if unknownKeys == nil {
+					unknownKeys = map[string]bool{}
+				}
+				unknownKeys[key] = true
+				if err := r.skipValue(); err != nil {
+					return nil, err
+				}
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&7 != 7 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Host); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Model); n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	if v.Freed < 0 || v.Freed > 9223372036854775807 {
+		return nil, r.refuse("bad_value")
+	}
+	if n := len(v.Reason); n > 200 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Reason {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeEndpointRefusalDetail() (*EndpointRefusalDetail, error) {
 	previousCeiling := r.ceiling
 	defer func() { r.ceiling = previousCeiling }()
@@ -10092,6 +10465,176 @@ func (r *reader) decodeOARouterObserveHostsArguments() (*oaRouterObserveHostsArg
 	return v, nil
 }
 
+func (r *reader) decodeOAResidentsLoadArguments() (*oaResidentsLoadArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaResidentsLoadArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "host":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Host = x
+			case "model":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Model = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Host); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Host {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Model); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Model {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAResidentsUnloadArguments() (*oaResidentsUnloadArguments, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaResidentsUnloadArguments{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "host":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Host = x
+			case "model":
+				if seen&2 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 2
+				x, err := r.str()
+				if err != nil {
+					return nil, err
+				}
+				v.Model = x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&3 != 3 {
+		return nil, r.refuse("missing_field")
+	}
+	if n := len(v.Host); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Host {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	if n := len(v.Model); n < 1 || n > 256 {
+		return nil, r.refuse("bad_value")
+	}
+	for _, c := range v.Model {
+		if c < 0x20 || c >= 0x7f && c <= 0x9f {
+			return nil, r.refuse("bad_value")
+		}
+	}
+	return v, nil
+}
+
 func (r *reader) decodeOAServiceFrame() (*oaServiceFrame, error) {
 	if r.at() != '{' {
 		return nil, r.refuse("wrong_type")
@@ -10772,6 +11315,124 @@ func (r *reader) decodeOARouterObserveHostsResult() (*oaRouterObserveHostsResult
 	return v, nil
 }
 
+func (r *reader) decodeOAResidentsLoadResult() (*oaResidentsLoadResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaResidentsLoadResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeResidentChange()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
+func (r *reader) decodeOAResidentsUnloadResult() (*oaResidentsUnloadResult, error) {
+	if r.at() != '{' {
+		return nil, r.refuse("wrong_type")
+	}
+	if err := r.enter(); err != nil {
+		return nil, err
+	}
+	r.pos++
+	v := &oaResidentsUnloadResult{}
+	var seen uint32
+	r.ws()
+	if r.at() != '}' {
+		for {
+			r.ws()
+			if r.at() != '"' {
+				return nil, r.refuse("malformed")
+			}
+			key, err := r.str()
+			if err != nil {
+				return nil, err
+			}
+			r.ws()
+			if r.at() != ':' {
+				return nil, r.refuse("malformed")
+			}
+			r.pos++
+			r.ws()
+			switch key {
+			case "value":
+				if seen&1 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 1
+				x, err := r.decodeResidentChange()
+				if err != nil {
+					return nil, err
+				}
+				v.Value = *x
+			default:
+				return nil, r.refuse("unknown_field")
+			}
+			r.ws()
+			if r.at() != ',' {
+				break
+			}
+			r.pos++
+		}
+	}
+	if r.at() != '}' {
+		return nil, r.refuse("malformed")
+	}
+	r.pos++
+	r.depth--
+	if seen&1 != 1 {
+		return nil, r.refuse("missing_field")
+	}
+	return v, nil
+}
+
 func Decode(in []byte) (*PickRequest, error) {
 	r := &reader{buf: in}
 	r.ws()
@@ -11003,6 +11664,13 @@ func ToJSON(v any) (out []byte, err error) {
 			return nil, &Refusal{Word: "wrong_type"}
 		}
 		return encHostsObservation(nil, v, 0), nil
+	case ResidentChange:
+		return encResidentChange(nil, &v, 0), nil
+	case *ResidentChange:
+		if v == nil {
+			return nil, &Refusal{Word: "wrong_type"}
+		}
+		return encResidentChange(nil, v, 0), nil
 	case EndpointRefusalDetail:
 		return encEndpointRefusalDetail(nil, &v, 0), nil
 	case *EndpointRefusalDetail:
@@ -11454,6 +12122,20 @@ func FromJSON(data []byte, v any) error {
 		}
 		*p = *x
 		return nil
+	case *ResidentChange:
+		if p == nil {
+			return &Refusal{Word: "wrong_type"}
+		}
+		x, err := r.decodeResidentChange()
+		if err != nil {
+			return err
+		}
+		r.ws()
+		if r.pos < len(r.buf) {
+			return r.refuse("trailing_bytes")
+		}
+		*p = *x
+		return nil
 	case *EndpointRefusalDetail:
 		if p == nil {
 			return &Refusal{Word: "wrong_type"}
@@ -11648,6 +12330,27 @@ func exchangeTimed(t interface{}, frame []byte, v oaServiceFrame) ([]byte, error
 		return nil, DispatchError("wrong_mode")
 	}
 	return x.ExchangeFrame(frame)
+}
+
+// ServiceName validates the request envelope and version for routing. The chosen
+// generated dispatcher validates service, method and typed arguments before use.
+func ServiceName(frame []byte) (string, error) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return "", err
+	}
+	return v.Service, nil
+}
+
+// ServiceMethod validates the complete request envelope and version and returns
+// its untrusted routing pair. Dispatchers retain method and typed argument checks.
+// It exposes no arguments and supplies no caller authority or handler outcome.
+func ServiceMethod(frame []byte) (service string, method string, err error) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return "", "", err
+	}
+	return v.Service, v.Method, nil
 }
 
 // ExchangeFrame returns the response associated with this call. Correlation,
@@ -12525,7 +13228,7 @@ func (d *RouterDispatcher) ServiceContract() string { return "abstraction.router
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *RouterDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:73806805a304857cd806e85dd254ee210da8807edc4ffbf6b6a36868b75bd793"
+	return "sha256:3531a048c794ad6dbaf6a58be8413fe46cd5ed9e1316dcd81fa70e83c43f81fd"
 }
 func (d *RouterDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)
@@ -12907,6 +13610,312 @@ func (d *RouterDispatcher) invokeObserveHosts(h Router, args *oaRouterObserveHos
 	r := &reader{buf: []byte(payload), depth: 1}
 	r.ws()
 	if _, e := r.decodeOARouterObserveHostsResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+
+type Residents interface {
+	Load(host, model string) (ResidentChange, error)
+	Unload(host, model string) (ResidentChange, error)
+}
+type ResidentsTransport interface {
+	FrameExchanger
+}
+type ResidentsClient struct{ transport ResidentsTransport }
+
+func NewResidentsClient(t ResidentsTransport) *ResidentsClient { return &ResidentsClient{transport: t} }
+
+type ResidentsDispatcher struct {
+	Handler Residents
+	// HandlerFor, when set, makes the handler of each call, under a context that
+	// ends when the caller's connection closes or its timeout_ms runs out
+	// (CallContext). It answers in place of Handler.
+	HandlerFor func(ctx context.Context) Residents
+}
+
+func (d *ResidentsDispatcher) handler(ctx context.Context, v *oaServiceFrame) (Residents, context.CancelFunc) {
+	if d.HandlerFor == nil {
+		return d.Handler, func() {}
+	}
+	ctx, cancel := callContext(ctx, v)
+	return d.HandlerFor(ctx), cancel
+}
+
+// WithContext returns a client that sends each call under ctx.
+func (c *ResidentsClient) WithContext(ctx context.Context) *ResidentsClient {
+	return &ResidentsClient{transport: withContext(c.transport, ctx)}
+}
+func (d *ResidentsDispatcher) RemoteMethodProfile(contract, method string) (string, bool) {
+	if contract == "abstraction.facade/endpoint@1" && method == "Describe" {
+		return "see", true
+	}
+	if contract == "abstraction.facade/endpoint@2" && method == "Describe" {
+		return "see", true
+	}
+	if contract != d.ServiceContract() {
+		return "local", false
+	}
+	switch method {
+	case "Load":
+		return "call", true
+	case "Unload":
+		return "call", true
+	}
+	return "local", false
+}
+func (c *ResidentsClient) Load(host, model string) (result ResidentChange, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaResidentsLoadArguments{Host: host, Model: model}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.router/residents@1", Method: "Load", Arguments: Raw(encOAResidentsLoadArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaResidentsLoadResult
+	decoded, err = r.decodeOAResidentsLoadResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+func (c *ResidentsClient) Unload(host, model string) (result ResidentChange, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if e, ok := p.(*Refusal); ok {
+				err = e
+			} else {
+				panic(p)
+			}
+		}
+	}()
+	args := oaResidentsUnloadArguments{Host: host, Model: model}
+	v := oaServiceFrame{Version: 1, Service: "abstraction.router/residents@1", Method: "Unload", Arguments: Raw(encOAResidentsUnloadArguments(nil, &args, 1))}
+	frame := encOAServiceFrame(nil, &v, 0)
+	if _, err = servicePayload(frame); err != nil {
+		return
+	}
+	var response []byte
+	response, err = exchangeTimed(c.transport, frame, v)
+	if err != nil {
+		return
+	}
+	var payload Raw
+	payload, err = serviceResponse(response, v.Service, v.Method)
+	if err != nil {
+		return
+	}
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	var decoded *oaResidentsUnloadResult
+	decoded, err = r.decodeOAResidentsUnloadResult()
+	if err != nil {
+		return
+	}
+	_ = decoded
+	r.ws()
+	if r.pos != len(r.buf) {
+		err = r.refuse("trailing_bytes")
+		return
+	}
+	result = decoded.Value
+	return
+}
+
+// DescribeService is this dispatcher's service as abstraction.facade/endpoint@1 Describe lists it:
+// ready unless its handler implements Ready() (bool, string) and reports otherwise.
+func (d *ResidentsDispatcher) DescribeService() (contract string, ready bool, why string) {
+	if h, ok := d.Handler.(interface{ Ready() (bool, string) }); ok {
+		if ready, why = h.Ready(); ready {
+			why = ""
+		}
+		return "abstraction.router/residents@1", ready, why
+	}
+	return "abstraction.router/residents@1", true, ""
+}
+
+// DescribeServiceMetadata returns optional handler display facts for Describe.
+// They grant no authority and do not change service admission.
+func (d *ResidentsDispatcher) DescribeServiceMetadata() (guarantees []string, capabilities map[string]string) {
+	if h, ok := d.Handler.(interface {
+		DescribeMetadata() ([]string, map[string]string)
+	}); ok {
+		return h.DescribeMetadata()
+	}
+	return nil, nil
+}
+
+// ServiceContract is the wire name ServeEndpoint routes this dispatcher's frames by.
+func (d *ResidentsDispatcher) ServiceContract() string { return "abstraction.router/residents@1" }
+
+// DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
+func (d *ResidentsDispatcher) DescribeServiceDefinitionHash() string {
+	return "sha256:ac5ca81e034555804d24ae660f5fc48152df76231a46993ddb66775dc94be05f"
+}
+func (d *ResidentsDispatcher) WriteFrame(frame []byte) error {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return err
+	}
+	if v.Service != "abstraction.router/residents@1" {
+		return DispatchError("unknown_service")
+	}
+	switch v.Method {
+	case "Load":
+		return DispatchError("wrong_mode")
+	case "Unload":
+		return DispatchError("wrong_mode")
+	default:
+		return DispatchError("unknown_method")
+	}
+}
+
+// ExchangeFrame answers one request frame outside any transport call.
+func (d *ResidentsDispatcher) ExchangeFrame(frame []byte) ([]byte, error) {
+	return d.ExchangeFrameContext(context.Background(), frame)
+}
+
+// ExchangeFrameContext answers one request frame. ctx is the transport's call
+// context, which ends when the caller's connection closes; HandlerFor's handler
+// runs under it, ending also at the caller's timeout_ms.
+func (d *ResidentsDispatcher) ExchangeFrameContext(ctx context.Context, frame []byte) ([]byte, error) {
+	v, err := servicePayload(frame)
+	if err != nil {
+		return nil, err
+	}
+	if v.Service == EndpointContract {
+		return DescribeEndpoint(frame, "", "", d)
+	}
+	if v.Service == EndpointV2Contract {
+		return DescribeEndpoint(frame, "", "", d)
+	}
+	if v.Service != "abstraction.router/residents@1" {
+		return serviceReply(v, "", DispatchError("unknown_service"))
+	}
+	switch v.Method {
+	case "Load":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAResidentsLoadArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeLoad(h, args)
+		return serviceReply(v, payload, err)
+	case "Unload":
+		r := &reader{buf: []byte(v.Arguments), depth: 1}
+		r.ws()
+		args, err := r.decodeOAResidentsUnloadArguments()
+		if err != nil {
+			return serviceReply(v, "", err)
+		}
+		r.ws()
+		if r.pos != len(r.buf) {
+			return serviceReply(v, "", r.refuse("trailing_bytes"))
+		}
+		h, done := d.handler(ctx, v)
+		defer done()
+		payload, err := d.invokeUnload(h, args)
+		return serviceReply(v, payload, err)
+	default:
+		return serviceReply(v, "", DispatchError("unknown_method"))
+	}
+}
+func (d *ResidentsDispatcher) invokeLoad(h Residents, args *oaResidentsLoadArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.router/residents@1", "Load", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result ResidentChange
+	result, err = h.Load(args.Host, args.Model)
+	if err != nil {
+		return
+	}
+	value := oaResidentsLoadResult{Value: result}
+	payload = Raw(encOAResidentsLoadResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAResidentsLoadResult(); e != nil {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+		return
+	}
+	r.ws()
+	if r.pos != len(r.buf) {
+		payload = ""
+		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+	}
+	return
+}
+func (d *ResidentsDispatcher) invokeUnload(h Residents, args *oaResidentsUnloadArguments) (payload Raw, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			payload = ""
+			if _, ok := p.(*Refusal); ok {
+				err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
+			} else {
+				handlerPanic("abstraction.router/residents@1", "Unload", p)
+				err = &ServiceError{Code: ServiceErrorCodeInternal, Message: "handler failed"}
+			}
+		}
+	}()
+	var result ResidentChange
+	result, err = h.Unload(args.Host, args.Model)
+	if err != nil {
+		return
+	}
+	value := oaResidentsUnloadResult{Value: result}
+	payload = Raw(encOAResidentsUnloadResult(nil, &value, 1))
+	r := &reader{buf: []byte(payload), depth: 1}
+	r.ws()
+	if _, e := r.decodeOAResidentsUnloadResult(); e != nil {
 		payload = ""
 		err = &ServiceError{Code: ServiceErrorCodeInvalidResult}
 		return

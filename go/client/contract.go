@@ -78,6 +78,8 @@ const ReasoningEffortNone = wire.ReasoningEffortNone
 const ReasoningEffortLow = wire.ReasoningEffortLow
 const ReasoningEffortMedium = wire.ReasoningEffortMedium
 const ReasoningEffortHigh = wire.ReasoningEffortHigh
+const ReasoningEffortMax = wire.ReasoningEffortMax
+const ReasoningEffortOn = wire.ReasoningEffortOn
 
 func ReasoningEffortValues() []ReasoningEffort { return wire.ReasoningEffortValues() }
 

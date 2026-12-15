@@ -35,8 +35,11 @@ import (
 )
 
 type snapshot struct {
-	at       time.Time
-	heldGen  uint64
+	at      time.Time
+	heldGen uint64
+	// hostsGen is the host roster the survey read; an older one than the
+	// router's means a survey of the newer roster follows.
+	hostsGen uint64
 	hosts    []HostState
 	families []Family
 	// Offers have their own freshness proof and never enter route selection.
@@ -96,7 +99,11 @@ type Router struct {
 	heldDemand atomic.Pointer[func()]
 	// heldRead reads the stores again for a fresh model catalogue read
 	// (SetHeldRead).
-	heldRead    atomic.Pointer[func(context.Context)]
+	heldRead atomic.Pointer[func(context.Context)]
+	// lifetime is the owner's lifetime for surveys no caller asked for.
+	lifetime atomic.Pointer[context.Context]
+	// listGate is waited on by every model list read (SetListGate).
+	listGate    atomic.Pointer[func(context.Context) error]
 	residencyMu sync.Mutex
 	// residency is where this router reads who holds the card (residency.go).
 	residency           *residencyOccurrence
@@ -200,6 +207,11 @@ func (r *Router) SetHosts(hosts ...*Host) {
 }
 
 func New(hosts ...*Host) *Router { return &Router{hosts: hosts} }
+
+// SetLifetime gives the router its owner's lifetime. A survey a host change
+// overtook is followed at once by one of the newer roster under it, sharing
+// no caller's context values.
+func (r *Router) SetLifetime(ctx context.Context) { r.lifetime.Store(&ctx) }
 
 // NewWithHTTPClient constructs a router whose local listing, residency and
 // metadata reads use the caller's client. It preserves that client's transport,
@@ -784,12 +796,20 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 		r.mu.Unlock()
 		return err
 	}
+	// A survey a host change overtook shows a true state from after the
+	// question of every reader that joined it, and answers them. Routing
+	// never reads it: a survey of the newer roster follows at once.
+	stale := gen > r.snapGen && hostsGen != r.hostsGen && !(flight.demand && unobserved)
 	committed := gen > r.snapGen && hostsGen == r.hostsGen && !(flight.demand && unobserved)
 	hostsChanged := false
 	sourceEvent := false
 	sourceComplete := false
+	if stale {
+		flight.overtaken = &snapshot{at: oldest, heldGen: heldGen, hostsGen: hostsGen, hosts: states, families: families, pick: pick, profiles: profiles,
+			aliasFamily: aliasFamily, holders: holders, holdersWhy: why, unstaged: unstaged, offerable: offerable}
+	}
 	if committed {
-		r.snap = snapshot{at: oldest, heldGen: heldGen, hosts: states, families: families, pick: pick, profiles: profiles,
+		r.snap = snapshot{at: oldest, heldGen: heldGen, hostsGen: hostsGen, hosts: states, families: families, pick: pick, profiles: profiles,
 			aliasFamily: aliasFamily, holders: holders, holdersWhy: why, unstaged: unstaged, offerable: offerable}
 		if flight.modelOffers == r.modelOffers && offersCurrent != nil && offersCurrent() {
 			r.snap.offeredFamilies, r.snap.offersCurrent = offeredFamilies, offersCurrent
@@ -820,6 +840,14 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 	r.mu.Unlock()
 	if committed {
 		r.renew()
+	}
+	if stale {
+		// The newer roster's survey is shared by every reader, so it runs
+		// under the router's own lifetime and carries no caller's values.
+		// Without one, the next reader starts it.
+		if lifetime := r.lifetime.Load(); lifetime != nil {
+			go func() { _, _ = r.joinSurvey(*lifetime, true) }()
+		}
 	}
 	if hostsChanged {
 		r.hostsAdvanced()
@@ -858,6 +886,7 @@ type surveyFlight struct {
 	demand                bool
 	remote                bool
 	readIncomplete        bool            // set by the survey before closing done
+	overtaken             *snapshot       // the reading of a roster SetHosts replaced, set before done
 	priorRead             <-chan struct{} // a displaced generation still owns this source
 	priorHolders          []Holder
 	priorHoldersWhy       string
@@ -961,7 +990,10 @@ func (r *Router) joinSurveyRead(ctx context.Context, full bool, model string) (*
 			}
 		}
 	}
-	if demand && r.snap.heldGen == r.heldGen.Load() && !slices.Contains(selected, true) {
+	// A demand read with every host read recently answers from the snapshot,
+	// unless a survey is running: its readings are not committed yet, and
+	// the read joins it.
+	if demand && r.snap.heldGen == r.heldGen.Load() && r.snap.hostsGen == r.hostsGen && !slices.Contains(selected, true) && r.flights[scope] == nil {
 		r.mu.Unlock()
 		return nil, nil
 	}
@@ -1063,20 +1095,27 @@ func (r *Router) latest(ctx context.Context, fresh bool, model string) (snapshot
 	if !fresh {
 		ctx = context.WithValue(ctx, demandSurveyKey{}, r)
 	}
+	r.mu.Lock()
+	asked := r.surveyGen
+	r.mu.Unlock()
 	for {
 		flight, err := r.joinSurveyRead(ctx, fresh, model)
 		if ctx.Err() != nil {
 			return snapshot{}, ctx.Err()
 		}
 		r.mu.Lock()
-		s, generation := r.snap, r.hostsGen
+		s, generation, committed := r.snap, r.hostsGen, r.snapGen
 		r.mu.Unlock()
-		// SetHosts invalidates the survey it overtook. Its completion
-		// cannot establish that the current roster lacks the asked model.
-		if model != "" && flight != nil {
-			if flight.hostsGen != generation {
-				continue
+		// A reader answers from the newest committed survey that started
+		// after it asked, also one a host change overtook. Without one it
+		// waits for the survey of the current roster.
+		if flight != nil && flight.hostsGen != generation && committed <= asked {
+			if flight.gen > asked && flight.overtaken != nil && model == "" {
+				return *flight.overtaken, nil
 			}
+			continue
+		}
+		if model != "" && flight != nil {
 			select {
 			case <-flight.done:
 				if flight.priorRead != nil && !s.listsRequestedModel(model) {
@@ -1109,6 +1148,11 @@ func (r *Router) Models(fresh bool) ([]Family, time.Time) {
 }
 
 func (r *Router) ModelsContext(ctx context.Context, fresh bool) ([]Family, time.Time, error) {
+	if gate := r.listGate.Load(); gate != nil && ctx.Value(committedReadKey{}) != r {
+		if err := (*gate)(ctx); err != nil {
+			return nil, time.Time{}, err
+		}
+	}
 	if read := r.heldRead.Load(); fresh && read != nil {
 		// A fresh catalogue lists what the stores hold now: the inventory
 		// owner reads them again before the survey composes it.

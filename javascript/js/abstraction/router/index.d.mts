@@ -292,6 +292,7 @@ export interface JsonRecords {
   OfferObservation: OfferObservation;
   ModalityPage: ModalityPage;
   HostsObservation: HostsObservation;
+  ResidentChange: ResidentChange;
 }
 
 export type ModalityOutcome = (typeof ModalityOutcome)[keyof typeof ModalityOutcome];
@@ -454,12 +455,12 @@ export type Placement = (typeof Placement)[keyof typeof Placement];
 export declare const Placement: Readonly<{ Local: "local"; Hosted: "hosted"; Any: "any" }>;
 
 export type ReasoningEffort = (typeof ReasoningEffort)[keyof typeof ReasoningEffort];
-export declare const ReasoningEffort: Readonly<{ None: "none"; Low: "low"; Medium: "medium"; High: "high" }>;
+export declare const ReasoningEffort: Readonly<{ None: "none"; Low: "low"; Medium: "medium"; High: "high"; Max: "max"; On: "on" }>;
 
-// The reasoning controls a model takes. efforts are the chat@3 effort words it
-// answers to, approximated ones included; budget is true when it also takes a
-// reasoning token budget; default_effort is what it reasons at when the caller
-// names none.
+// The reasoning controls a model takes. efforts are the levels the model has as
+// its own; a level the host reads as another one is left out; budget is true
+// when it also takes a reasoning token budget; default_effort is what it
+// reasons at when the caller names none.
 export interface ReasoningSupport {
   efforts: Array<ReasoningEffort | (string & {})>;
   budget: boolean;
@@ -472,6 +473,23 @@ export declare class Refusal extends Error {
   offset: number;
 }
 
+// The answer to Load or Unload. loaded and unloaded mean done. loading and
+// unloading mean the change goes on after the caller's time ended, and Hosts
+// shows its end. not_loaded answers Unload for a model the host does not hold.
+// insufficient means the memory a load needs is held by programs that are never
+// asked (RES-L3), and reason names the program holding most of it. kept means
+// the person keeps the memory of the app the change would ask (RES-L3's
+// switch). unsupported means the host's wire has no load or unload. freed is
+// the bytes the resource's total fell by on unloaded. reason is display-grade
+// text, never a path.
+export interface ResidentChange {
+  outcome: ResidentOutcome | (string & {});
+  host: string;
+  model: string;
+  freed: bigint;
+  reason: string;
+}
+
 // One model a host holds loaded now, as its host reports it. model is a name in
 // the host's resident list. cards are the abstraction.resource/table@1
 // resources the model occupies, card:<n>, one per card. bytes is the memory the
@@ -481,9 +499,10 @@ export declare class Refusal extends Error {
 // other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
 // the model and lent it to the engine, and engine when the engine read the
 // model file itself; load_reason is then the one-line reason the loan was not
-// made. Each host adapter fills what its host reports and omits the rest.
-// Display data; abstraction.resource/table@1 stays the authority for holds and
-// accounting.
+// made. unloadable is true when residents@1 Unload can free this model: OA's
+// model host, or a wire with an unload. Each host adapter fills what its host
+// reports and omits the rest. Display data; abstraction.resource/table@1 stays
+// the authority for holds and accounting.
 export interface ResidentModel {
   model: string;
   cards: string[];
@@ -492,7 +511,22 @@ export interface ResidentModel {
   unloadAt: string;
   loadedBy: string;
   loadReason: string;
+  unloadable: boolean;
 }
+
+export type ResidentOutcome = (typeof ResidentOutcome)[keyof typeof ResidentOutcome];
+export declare const ResidentOutcome: Readonly<{ Loaded: "loaded"; Loading: "loading"; Unloaded: "unloaded"; Unloading: "unloading"; NotLoaded: "not_loaded"; Insufficient: "insufficient"; Kept: "kept"; Unsupported: "unsupported"; Unknown: "unknown"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable" }>;
+
+/** Load and free the models hosts hold, for the Panel's Models page and any caller its rights allow. Every call asks the configured rights decision with no cached permit; with none every call is forbidden. */
+export declare class ResidentsClient {
+  constructor(transport: FrameTransport);
+  /** Load model on host as a request for it would, and keep it loaded until its memory is needed (MODELHOST-H8). Holders of the memory it needs are asked to yield at the end of their running calls. The call waits for the load to finish within the caller's time; past it the load goes on and the answer is loading. A model already loaded answers loaded. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.load on resource abstraction.router/residents@1. */
+  load(host: string, model: string): Promise<ResidentChange>;
+  /** Free the memory model holds on host. OA's model host waits until no call uses the model, saves each conversation, then stops it; calls that arrive meanwhile wait and load it again afterwards. A stock server is sent its wire's unload after the router's own calls to that model end. The call waits within the caller's time; past it the stop goes on and the answer is unloading. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.unload on resource abstraction.router/residents@1. */
+  unload(host: string, model: string): Promise<ResidentChange>;
+}
+
+export declare const ResidentsService: Readonly<{ wireName: "abstraction.router/residents@1"; Client: typeof ResidentsClient }>;
 
 /** Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router. */
 export declare class RouterClient {
@@ -598,6 +632,8 @@ export declare function newPickResult(): PickResult;
 
 export declare function newReasoningSupport(): ReasoningSupport;
 
+export declare function newResidentChange(): ResidentChange;
+
 export declare function newResidentModel(): ResidentModel;
 
 export declare function newVoice(): Voice;
@@ -606,9 +642,13 @@ export declare const profiles: readonly ["chat", "embed", "transcription", "spee
 
 export declare function resolveRouter(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<RouterClient>;
 
+export declare function resolveRouterResidents(machine: { resolveService(contract: string, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote"; waitMs?: number }): Promise<FrameTransport> }, options?: { guarantees?: string[]; scope?: "any" | "local" | "remote" }): Promise<ResidentsClient>;
+
 export declare const routerContract: "abstraction.router/router@1";
 
 export declare const routerErrorCodes: readonly ["internal", "invalid_request", "caller_refused", "unknown_operation", "unavailable", "forbidden"];
+
+export declare const routerResidentsContract: "abstraction.router/residents@1";
 
 export declare const toJson: <K extends keyof JsonRecords>(kind: K, value: JsonRecords[K]) => Uint8Array;
 

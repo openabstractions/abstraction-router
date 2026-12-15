@@ -42,6 +42,54 @@
     },
     {
       "definition": {
+        "action": "abstraction.router/resident.load",
+        "owner_contract": "abstraction.router/residents@1",
+        "operations": [
+          "abstraction.router/residents@1#Load"
+        ],
+        "resource_profile": "abstraction.rights/legacy-exact-string@1",
+        "resource_type": "string (abstraction.router/residents@1)",
+        "enforced_by": [
+          "abstraction.router/residents@1"
+        ],
+        "disclosure": "Load a model on any model server on this computer ahead of its first request; admitted as a request would be (ROUTE-R1).",
+        "lifecycle": "Every model server on this computer; names no host. Operator programs but the question presenter hold it by installation; another app is asked at need and the answer persists (ROUTE-R4).",
+        "first_use": "exact",
+        "served": true
+      },
+      "label": "abstraction.router/resident.load",
+      "supported_selectors": [],
+      "first_use_selectors": [],
+      "collection": "Every model server on this computer; names no host. Operator programs but the question presenter hold it by installation; another app is asked at need and the answer persists (ROUTE-R4).",
+      "all_effect": "",
+      "request_type": "string (abstraction.router/residents@1)"
+    },
+    {
+      "definition": {
+        "action": "abstraction.router/resident.unload",
+        "owner_contract": "abstraction.router/residents@1",
+        "operations": [
+          "abstraction.router/residents@1#Unload"
+        ],
+        "resource_profile": "abstraction.rights/legacy-exact-string@1",
+        "resource_type": "string (abstraction.router/residents@1)",
+        "enforced_by": [
+          "abstraction.router/residents@1"
+        ],
+        "disclosure": "Free the memory a model holds on any model server on this computer; a running call ends first and the model loads again at its next request. Past the person's keep switch only the person acts (ROUTE-R1, ROUTE-R2).",
+        "lifecycle": "Every model server on this computer; names no host. Operator programs but the question presenter hold it by installation; another app is asked at need and the answer persists (ROUTE-R4).",
+        "first_use": "exact",
+        "served": true
+      },
+      "label": "abstraction.router/resident.unload",
+      "supported_selectors": [],
+      "first_use_selectors": [],
+      "collection": "Every model server on this computer; names no host. Operator programs but the question presenter hold it by installation; another app is asked at need and the answer persists (ROUTE-R4).",
+      "all_effect": "",
+      "request_type": "string (abstraction.router/residents@1)"
+    },
+    {
+      "definition": {
         "action": "abstraction.router/route",
         "owner_contract": "abstraction.router/router@1",
         "operations": [

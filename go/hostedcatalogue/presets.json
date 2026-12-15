@@ -25,7 +25,7 @@
           "structured_output": false,
           "tools_strict": false,
           "tools_required": false,
-          "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high"}, "default": "high"},
+          "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high", "max": "max"}, "default": "high"},
           "extensions": ["openai/reasoning_effort"]
         },
         "deepseek-v4-pro": {
@@ -35,7 +35,7 @@
           "structured_output": false,
           "tools_strict": false,
           "tools_required": false,
-          "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high"}, "default": "high"},
+          "reasoning": {"parameter": "reasoning_effort", "values": {"none": "none", "low": "low", "medium": "high", "high": "high", "max": "max"}, "default": "high"},
           "extensions": ["openai/reasoning_effort"]
         }
       }

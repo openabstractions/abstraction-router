@@ -7,5 +7,10 @@ const (
 	ResourceInventory = "abstraction.router/inventory"
 	ActionRoute       = "abstraction.router/route"
 	ResourceRoutes    = "abstraction.router/routes"
-	CodeForbidden     = "forbidden"
+	// ActionResidentLoad and ActionResidentUnload decide residents@1 Load
+	// and Unload on ResourceResidents, the service itself.
+	ActionResidentLoad   = "abstraction.router/resident.load"
+	ActionResidentUnload = "abstraction.router/resident.unload"
+	ResourceResidents    = "abstraction.router/residents@1"
+	CodeForbidden        = "forbidden"
 )

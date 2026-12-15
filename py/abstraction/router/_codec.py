@@ -136,6 +136,8 @@ class ReasoningEffort(_StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
+    MAX = "max"
+    ON = "on"
 
 
 class EngineCause(_StrEnum):
@@ -194,6 +196,21 @@ class HostsObservationOutcome(_StrEnum):
     FORBIDDEN = "forbidden"
     UNAVAILABLE = "unavailable"
     INVALID = "invalid"
+
+
+class ResidentOutcome(_StrEnum):
+    LOADED = "loaded"
+    LOADING = "loading"
+    UNLOADED = "unloaded"
+    UNLOADING = "unloading"
+    NOT_LOADED = "not_loaded"
+    INSUFFICIENT = "insufficient"
+    KEPT = "kept"
+    UNSUPPORTED = "unsupported"
+    UNKNOWN = "unknown"
+    INVALID = "invalid"
+    FORBIDDEN = "forbidden"
+    UNAVAILABLE = "unavailable"
 
 
 class ServiceErrorCode(_StrEnum):
@@ -265,10 +282,10 @@ class Observation:
 
 @dataclasses.dataclass(kw_only=True)
 class ReasoningSupport:
-    """The reasoning controls a model takes. efforts are the chat@3 effort words it
-    answers to, approximated ones included; budget is true when it also takes a
-    reasoning token budget; default_effort is what it reasons at when the caller
-    names none."""
+    """The reasoning controls a model takes. efforts are the levels the model has
+    as its own; a level the host reads as another one is left out; budget is
+    true when it also takes a reasoning token budget; default_effort is what it
+    reasons at when the caller names none."""
 
     efforts: list[ReasoningEffort | str] = dataclasses.field(default_factory=list)
     budget: bool = False
@@ -469,9 +486,10 @@ class ResidentModel:
     other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
     the model and lent it to the engine, and engine when the engine read the
     model file itself; load_reason is then the one-line reason the loan was not
-    made. Each host adapter fills what its host reports and omits the rest.
-    Display data; abstraction.resource/table@1 stays the authority for holds and
-    accounting."""
+    made. unloadable is true when residents@1 Unload can free this model: OA's
+    model host, or a wire with an unload. Each host adapter fills what its host
+    reports and omits the rest. Display data; abstraction.resource/table@1 stays
+    the authority for holds and accounting."""
 
     model: str = ""
     cards: list[str] = dataclasses.field(default_factory=list)
@@ -480,6 +498,7 @@ class ResidentModel:
     unload_at: str = ""
     loaded_by: str = ""
     load_reason: str = ""
+    unloadable: bool = False
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -713,6 +732,25 @@ class HostsObservation:
 
 
 @dataclasses.dataclass(kw_only=True)
+class ResidentChange:
+    """The answer to Load or Unload. loaded and unloaded mean done. loading and
+    unloading mean the change goes on after the caller's time ended, and Hosts
+    shows its end. not_loaded answers Unload for a model the host does not hold.
+    insufficient means the memory a load needs is held by programs that are
+    never asked (RES-L3), and reason names the program holding most of it. kept
+    means the person keeps the memory of the app the change would ask (RES-L3's
+    switch). unsupported means the host's wire has no load or unload. freed is
+    the bytes the resource's total fell by on unloaded. reason is display-grade
+    text, never a path."""
+
+    outcome: ResidentOutcome | str = ""
+    host: str = ""
+    model: str = ""
+    freed: int = 0
+    reason: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
 class _RouterModalitiesArguments:
     cursor: str = ""
     limit: int = 0
@@ -749,6 +787,18 @@ class _RouterObserveOfferArguments:
 class _RouterObserveHostsArguments:
     after: str = ""
     wait_ms: int = 0
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ResidentsLoadArguments:
+    host: str = ""
+    model: str = ""
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ResidentsUnloadArguments:
+    host: str = ""
+    model: str = ""
 
 
 @dataclasses.dataclass(kw_only=True)
@@ -808,6 +858,16 @@ class _RouterObserveOfferResult:
 @dataclasses.dataclass(kw_only=True)
 class _RouterObserveHostsResult:
     value: HostsObservation = dataclasses.field(default_factory=HostsObservation)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ResidentsLoadResult:
+    value: ResidentChange = dataclasses.field(default_factory=ResidentChange)
+
+
+@dataclasses.dataclass(kw_only=True)
+class _ResidentsUnloadResult:
+    value: ResidentChange = dataclasses.field(default_factory=ResidentChange)
 
 
 def _write_host_allowance(out, v, depth):
@@ -1592,6 +1652,13 @@ def _write_resident_model(out, v, depth):
         _esc(out, "load_reason")
         out += b": "
         _esc(out, v.load_reason)
+    if v.unloadable:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "unloadable")
+        out += b": "
+        out += b"true" if v.unloadable else b"false"
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -2358,6 +2425,58 @@ def _write_hosts_observation(out, v, depth):
     out += b"}"
 
 
+def _write_resident_change(out, v, depth):
+    if isinstance(v.host, str):
+        _size = len(v.host.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.model, str):
+        _size = len(v.model.encode("utf-8", "surrogatepass"))
+        if _size > 256: raise Refusal("bad_value", 0)
+    if type(v.freed) is not int: raise Refusal("wrong_type", 0)
+    if v.freed < 0 or v.freed > 9223372036854775807: raise Refusal("bad_value", 0)
+    if isinstance(v.reason, str):
+        _size = len(v.reason.encode("utf-8", "surrogatepass"))
+        if _size > 200: raise Refusal("bad_value", 0)
+    if isinstance(v.reason, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.reason): raise Refusal("bad_value", 0)
+    if not isinstance(v.outcome, str):
+        raise Refusal("wrong_type", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "outcome")
+    out += b": "
+    _esc(out, v.outcome)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "host")
+    out += b": "
+    _esc(out, v.host)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "model")
+    out += b": "
+    _esc(out, v.model)
+    if v.freed != 0:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "freed")
+        out += b": "
+        _num(out, v.freed)
+    if v.reason:
+        out += b","
+        out += b"\n"
+        _pad(out, depth + 1)
+        _esc(out, "reason")
+        out += b": "
+        _esc(out, v.reason)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
 def _write_oa_router_modalities_arguments(out, v, depth):
     if isinstance(v.cursor, str):
         _size = len(v.cursor.encode("utf-8", "surrogatepass"))
@@ -2473,6 +2592,58 @@ def _write_oa_router_observe_hosts_arguments(out, v, depth):
     _esc(out, "wait_ms")
     out += b": "
     _num(out, v.wait_ms)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_residents_load_arguments(out, v, depth):
+    if isinstance(v.host, str):
+        _size = len(v.host.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.host, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host): raise Refusal("bad_value", 0)
+    if isinstance(v.model, str):
+        _size = len(v.model.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.model, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.model): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "host")
+    out += b": "
+    _esc(out, v.host)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "model")
+    out += b": "
+    _esc(out, v.model)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_residents_unload_arguments(out, v, depth):
+    if isinstance(v.host, str):
+        _size = len(v.host.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.host, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host): raise Refusal("bad_value", 0)
+    if isinstance(v.model, str):
+        _size = len(v.model.encode("utf-8", "surrogatepass"))
+        if _size < 1 or _size > 256: raise Refusal("bad_value", 0)
+    if isinstance(v.model, str) and any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.model): raise Refusal("bad_value", 0)
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "host")
+    out += b": "
+    _esc(out, v.host)
+    out += b","
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "model")
+    out += b": "
+    _esc(out, v.model)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -2650,6 +2821,30 @@ def _write_oa_router_observe_hosts_result(out, v, depth):
     _esc(out, "value")
     out += b": "
     _write_hosts_observation(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_residents_load_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_resident_change(out, v.value, depth + 1)
+    out += b"\n"
+    _pad(out, depth)
+    out += b"}"
+
+
+def _write_oa_residents_unload_result(out, v, depth):
+    out += b"{"
+    out += b"\n"
+    _pad(out, depth + 1)
+    _esc(out, "value")
+    out += b": "
+    _write_resident_change(out, v.value, depth + 1)
     out += b"\n"
     _pad(out, depth)
     out += b"}"
@@ -4155,6 +4350,11 @@ def _read_resident_model(r):
                     raise r.refuse("duplicate_field")
                 seen |= 64
                 v.load_reason = r.string()
+            elif key == "unloadable":
+                if seen & 128:
+                    raise r.refuse("duplicate_field")
+                seen |= 128
+                v.unloadable = r.boolean()
             else:
                 if key in unknown_keys:
                     raise r.refuse("duplicate_key")
@@ -5240,6 +5440,78 @@ def _read_hosts_observation(r):
     return v
 
 
+def _read_resident_change(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = ResidentChange()
+    seen = 0
+    r.ws()
+    unknown_keys = set()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "outcome":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.outcome = r.string()
+            elif key == "host":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.host = r.string()
+            elif key == "model":
+                if seen & 4:
+                    raise r.refuse("duplicate_field")
+                seen |= 4
+                v.model = r.string()
+            elif key == "freed":
+                if seen & 8:
+                    raise r.refuse("duplicate_field")
+                seen |= 8
+                v.freed = r.integer(-9223372036854775808, 9223372036854775807)
+            elif key == "reason":
+                if seen & 16:
+                    raise r.refuse("duplicate_field")
+                seen |= 16
+                v.reason = r.string()
+            else:
+                if key in unknown_keys:
+                    raise r.refuse("duplicate_key")
+                unknown_keys.add(key)
+                r.skip_value()
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 7 != 7:
+        raise r.refuse("missing_field")
+    _size = len(v.host.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    _size = len(v.model.encode("utf-8", "surrogatepass"))
+    if _size > 256: raise r.refuse("bad_value")
+    if v.freed < 0 or v.freed > 9223372036854775807: raise r.refuse("bad_value")
+    _size = len(v.reason.encode("utf-8", "surrogatepass"))
+    if _size > 200: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.reason): raise r.refuse("bad_value")
+    v.outcome = _open_enum(ResidentOutcome, v.outcome)
+    return v
+
+
 def _read_oa_router_modalities_arguments(r):
     if r.at() != _LBRACE:
         raise r.refuse("wrong_type")
@@ -5538,6 +5810,106 @@ def _read_oa_router_observe_hosts_arguments(r):
     if _size > 256: raise r.refuse("bad_value")
     if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.after): raise r.refuse("bad_value")
     if v.wait_ms < 0 or v.wait_ms > 30000: raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_residents_load_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ResidentsLoadArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "host":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.host = r.string()
+            elif key == "model":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.model = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.host.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host): raise r.refuse("bad_value")
+    _size = len(v.model.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.model): raise r.refuse("bad_value")
+    return v
+
+
+def _read_oa_residents_unload_arguments(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ResidentsUnloadArguments()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "host":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.host = r.string()
+            elif key == "model":
+                if seen & 2:
+                    raise r.refuse("duplicate_field")
+                seen |= 2
+                v.model = r.string()
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 3 != 3:
+        raise r.refuse("missing_field")
+    _size = len(v.host.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.host): raise r.refuse("bad_value")
+    _size = len(v.model.encode("utf-8", "surrogatepass"))
+    if _size < 1 or _size > 256: raise r.refuse("bad_value")
+    if any(c < "\x20" or "\x7f" <= c <= "\x9f" for c in v.model): raise r.refuse("bad_value")
     return v
 
 
@@ -5976,6 +6348,84 @@ def _read_oa_router_observe_hosts_result(r):
     return v
 
 
+def _read_oa_residents_load_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ResidentsLoadResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_resident_change(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
+def _read_oa_residents_unload_result(r):
+    if r.at() != _LBRACE:
+        raise r.refuse("wrong_type")
+    r.enter()
+    r.pos += 1
+    v = _ResidentsUnloadResult()
+    seen = 0
+    r.ws()
+    if r.at() != _RBRACE:
+        while True:
+            r.ws()
+            if r.at() != _QUOTE:
+                raise r.refuse("malformed")
+            key = r.string()
+            r.ws()
+            if r.at() != _COLON:
+                raise r.refuse("malformed")
+            r.pos += 1
+            r.ws()
+            if key == "value":
+                if seen & 1:
+                    raise r.refuse("duplicate_field")
+                seen |= 1
+                v.value = _read_resident_change(r)
+            else:
+                raise r.refuse("unknown_field")
+            r.ws()
+            if r.at() != _COMMA:
+                break
+            r.pos += 1
+    if r.at() != _RBRACE:
+        raise r.refuse("malformed")
+    r.pos += 1
+    r.depth -= 1
+    if seen & 1 != 1:
+        raise r.refuse("missing_field")
+    return v
+
+
 def decode(data):
     r = _Reader(bytes(data))
     r.ws()
@@ -6016,6 +6466,7 @@ _JSON_RECORDS = {
     OfferObservation: (_write_offer_observation, _read_offer_observation),
     ModalityPage: (_write_modality_page, _read_modality_page),
     HostsObservation: (_write_hosts_observation, _read_hosts_observation),
+    ResidentChange: (_write_resident_change, _read_resident_change),
 }
 
 
@@ -6151,6 +6602,14 @@ def _service_check(kind, value, depth=0):
                 _service_check(field_kind, item, depth + 1)
     if not valid:
         raise Refusal("wrong_type", 0)
+
+def service_name(frame):
+    """Validate envelope/version for routing; dispatchers validate typed arguments."""
+    value = _service_decode(_read_oa_service_frame, frame)
+    if value.version != 1:
+        raise DispatchError("unknown_version")
+    return value.service
+
 
 
 class ServiceError(Exception):
@@ -6364,7 +6823,7 @@ _SERVICE_RECORDS = {
     "ModelObject": (ModelObject, [("domain", "string", "never"), ("store", "string", "never"), ("name", "string", "never"), ("object", "string", "zero"), ("digest", "string", "zero"), ("format", "string", "zero"), ("architecture", "string", "zero"), ("role", "string", "zero"), ("engines", "list<ModelEngine>", "never"), ("cause", "enum", "never"), ("why", "string", "never"), ]),
     "Family": (Family, [("family", "string", "never"), ("names", "list<Alias>", "never"), ("held_in", "list<string>", "zero"), ("family_source", "string", "zero"), ("components", "list<Component>", "zero"), ("title", "string", "zero"), ("objects", "list<ModelObject>", "zero"), ("offered", "list<ModelEngine>", "zero"), ]),
     "ModelsSnapshot": (ModelsSnapshot, [("observation", "Observation", "never"), ("models", "list<Family>", "never"), ]),
-    "ResidentModel": (ResidentModel, [("model", "string", "never"), ("cards", "list<string>", "zero"), ("bytes", "i64", "zero"), ("last_used", "string", "zero"), ("unload_at", "string", "zero"), ("loaded_by", "string", "zero"), ("load_reason", "string", "zero"), ]),
+    "ResidentModel": (ResidentModel, [("model", "string", "never"), ("cards", "list<string>", "zero"), ("bytes", "i64", "zero"), ("last_used", "string", "zero"), ("unload_at", "string", "zero"), ("loaded_by", "string", "zero"), ("load_reason", "string", "zero"), ("unloadable", "bool", "zero"), ]),
     "HostState": (HostState, [("host", "string", "never"), ("base", "string", "never"), ("up", "bool", "never"), ("why", "string", "never"), ("installed", "i64", "never"), ("resident", "list<string>", "never"), ("servable", "bool", "never"), ("hosted", "bool", "zero"), ("wire", "string", "zero"), ("credential", "string", "zero"), ("declared_by", "string", "zero"), ("profiles", "list<string>", "zero"), ("domain", "string", "zero"), ("availability_cause", "enum", "absent"), ("engines", "list<Engine>", "zero"), ("residents", "list<ResidentModel>", "zero"), ]),
     "HostProbe": (HostProbe, [("os", "string", "zero"), ("path", "string", "zero"), ("json_pointer", "string", "zero"), ("env", "string", "zero"), ("port_pointer", "string", "zero"), ("host_pointer", "string", "zero"), ("when_pointer", "string", "zero"), ("when_equals", "string", "zero"), ("requires", "string", "zero"), ]),
     "HostKind": (HostKind, [("kind", "string", "never"), ("title", "string", "never"), ("wire", "string", "never"), ("default_base", "string", "zero"), ("paths", "map<string,string>", "zero"), ("speech_formats", "list<string>", "zero"), ("probes", "list<HostProbe>", "zero"), ("models_wire", "string", "zero"), ]),
@@ -6379,6 +6838,7 @@ _SERVICE_RECORDS = {
     "OfferObservation": (OfferObservation, [("observation", "Observation", "never"), ("offers", "list<Offer>", "never"), ("outcome", "enum", "never"), ("cursor", "string", "never"), ]),
     "ModalityPage": (ModalityPage, [("outcome", "enum", "never"), ("modalities", "list<string>", "never"), ("next", "string", "never"), ("complete", "bool", "never"), ]),
     "HostsObservation": (HostsObservation, [("outcome", "enum", "never"), ("next", "string", "never"), ]),
+    "ResidentChange": (ResidentChange, [("outcome", "enum", "never"), ("host", "string", "never"), ("model", "string", "never"), ("freed", "i64", "zero"), ("reason", "string", "zero"), ]),
     "OARouterModalitiesArguments": (_RouterModalitiesArguments, [("cursor", "string", "never"), ("limit", "i64", "never"), ]),
     "OARouterModelsArguments": (_RouterModelsArguments, [("fresh", "bool", "never"), ]),
     "OARouterHostsArguments": (_RouterHostsArguments, [("fresh", "bool", "never"), ]),
@@ -6386,6 +6846,8 @@ _SERVICE_RECORDS = {
     "OARouterOfferArguments": (_RouterOfferArguments, [("request", "OfferRequest", "never"), ]),
     "OARouterObserveOfferArguments": (_RouterObserveOfferArguments, [("request", "OfferRequest", "never"), ("cursor", "string", "never"), ("wait_ms", "i64", "never"), ]),
     "OARouterObserveHostsArguments": (_RouterObserveHostsArguments, [("after", "string", "never"), ("wait_ms", "i64", "never"), ]),
+    "OAResidentsLoadArguments": (_ResidentsLoadArguments, [("host", "string", "never"), ("model", "string", "never"), ]),
+    "OAResidentsUnloadArguments": (_ResidentsUnloadArguments, [("host", "string", "never"), ("model", "string", "never"), ]),
     "OAServiceFrame": (_ServiceFrame, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("arguments", "json", "never"), ("timeout_ms", "i64", "absent"), ]),
     "OAServiceReply": (_ServiceReply, [("version", "i32", "never"), ("service", "string", "never"), ("method", "string", "never"), ("ok", "bool", "never"), ("payload", "json", "never"), ]),
     "OAServiceError": (_ServiceError, [("code", "string", "never"), ("message", "string", "never"), ]),
@@ -6396,6 +6858,8 @@ _SERVICE_RECORDS = {
     "OARouterOfferResult": (_RouterOfferResult, [("value", "OfferSnapshot", "never"), ]),
     "OARouterObserveOfferResult": (_RouterObserveOfferResult, [("value", "OfferObservation", "never"), ]),
     "OARouterObserveHostsResult": (_RouterObserveHostsResult, [("value", "HostsObservation", "never"), ]),
+    "OAResidentsLoadResult": (_ResidentsLoadResult, [("value", "ResidentChange", "never"), ]),
+    "OAResidentsUnloadResult": (_ResidentsUnloadResult, [("value", "ResidentChange", "never"), ]),
 }
 
 
@@ -6718,4 +7182,151 @@ class RouterDispatcher:
             _handler_failed("abstraction.router/router@1", "ObserveHosts")
             raise ServiceError("internal", "handler failed") from None
         payload = _service_result(_RouterObserveHostsResult, _write_oa_router_observe_hosts_result, _read_oa_router_observe_hosts_result, "HostsObservation", result)
+        return payload
+
+
+class Residents:
+    """Load and free the models hosts hold, for the Panel's Models page and any
+    caller its rights allow. Every call asks the configured rights decision with
+    no cached permit; with none every call is forbidden."""
+
+    def load(self, host: str, model: str) -> ResidentChange:
+        """Load model on host as a request for it would, and keep it loaded until
+        its memory is needed (MODELHOST-H8). Holders of the memory it needs are
+        asked to yield at the end of their running calls. The call waits for the
+        load to finish within the caller's time; past it the load goes on and
+        the answer is loading. A model already loaded answers loaded. A host
+        named <remote>/<host> is asked on that runtime. Gated by
+        abstraction.router/resident.load on resource
+        abstraction.router/residents@1."""
+        raise NotImplementedError
+
+    def unload(self, host: str, model: str) -> ResidentChange:
+        """Free the memory model holds on host. OA's model host waits until no call
+        uses the model, saves each conversation, then stops it; calls that
+        arrive meanwhile wait and load it again afterwards. A stock server is
+        sent its wire's unload after the router's own calls to that model end.
+        The call waits within the caller's time; past it the stop goes on and
+        the answer is unloading. A host named <remote>/<host> is asked on that
+        runtime. Gated by abstraction.router/resident.unload on resource
+        abstraction.router/residents@1."""
+        raise NotImplementedError
+
+
+class ResidentsClient(Residents):
+    """Calls abstraction.router/residents@1 through a transport that exchanges frames."""
+
+    def __init__(self, transport):
+        self._transport = transport
+
+    def load(self, host: str, model: str) -> ResidentChange:
+        _service_check("string", host)
+        _service_check("string", model)
+        _args = _ResidentsLoadArguments()
+        _args.host = host
+        _args.model = model
+        _arguments = _service_encode(_write_oa_residents_load_arguments, _args, 1)
+        _service_decode(_read_oa_residents_load_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/residents@1", "Load", _arguments), "abstraction.router/residents@1", "Load")
+        _result = _service_decode(_read_oa_residents_load_result, _payload, 1)
+        return _result.value
+
+    def unload(self, host: str, model: str) -> ResidentChange:
+        _service_check("string", host)
+        _service_check("string", model)
+        _args = _ResidentsUnloadArguments()
+        _args.host = host
+        _args.model = model
+        _arguments = _service_encode(_write_oa_residents_unload_arguments, _args, 1)
+        _service_decode(_read_oa_residents_unload_arguments, _arguments, 1)
+        _payload = _service_response(_service_exchange(self._transport, "abstraction.router/residents@1", "Unload", _arguments), "abstraction.router/residents@1", "Unload")
+        _result = _service_decode(_read_oa_residents_unload_result, _payload, 1)
+        return _result.value
+
+
+class ResidentsDispatcher:
+    """Answers abstraction.router/residents@1 frames with handler, an object with Residents's methods.
+
+    Every argument is decoded and validated before the handler is called.
+    A handler's ServiceError becomes the reply's code and message; any other
+    exception reads internal and is written to standard error, and a
+    result the contract refuses reads invalid_result. A handler method
+    ready() returning (bool, str), and describe_metadata() returning
+    (guarantees, capabilities), feed endpoint@1 Describe.
+    """
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def service_contract(self):
+        """The wire name serve_endpoint routes this dispatcher's frames by."""
+        return "abstraction.router/residents@1"
+
+    def describe_service(self):
+        """(contract, ready, why) as abstraction.facade/endpoint@1 Describe lists it."""
+        ready = getattr(self.handler, "ready", None)
+        if ready is None:
+            return "abstraction.router/residents@1", True, ""
+        ok, why = ready()
+        return "abstraction.router/residents@1", bool(ok), "" if ok else why
+
+    def describe_service_metadata(self):
+        """The handler's optional (guarantees, capabilities) display facts."""
+        metadata = getattr(self.handler, "describe_metadata", None)
+        return metadata() if metadata is not None else ([], {})
+
+    def write_frame(self, frame):
+        request = _service_payload(frame)
+        if request.service != "abstraction.router/residents@1":
+            raise DispatchError("unknown_service")
+        if request.method == "Load":
+            raise DispatchError("wrong_mode")
+        if request.method == "Unload":
+            raise DispatchError("wrong_mode")
+        raise DispatchError("unknown_method")
+
+    def exchange_frame(self, frame, closed=None):
+        """Answers frame. closed, a threading.Event the receiver sets when the
+        caller's connection closes, and the frame's timeout_ms make the
+        CallContext the handler reads through call_context()."""
+        request = _service_payload(frame)
+        if request.service == "abstraction.facade/endpoint@1":
+            return _describe_endpoint(request, "", "", (self,))
+        if request.service != "abstraction.router/residents@1":
+            return _service_reply(request, "", DispatchError("unknown_service"))
+        token = _CALL.set(_call_context(request, closed))
+        try:
+            if request.method == "Load":
+                args = _service_decode(_read_oa_residents_load_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_load(args))
+            if request.method == "Unload":
+                args = _service_decode(_read_oa_residents_unload_arguments, request.arguments, 1)
+                return _service_reply(request, self._invoke_unload(args))
+            raise DispatchError("unknown_method")
+        except (ServiceError, DispatchError, Refusal) as error:
+            failure = error
+        finally:
+            _CALL.reset(token)
+        return _service_reply(request, "", failure)
+
+    def _invoke_load(self, args):
+        try:
+            result = self.handler.load(args.host, args.model)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/residents@1", "Load")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ResidentsLoadResult, _write_oa_residents_load_result, _read_oa_residents_load_result, "ResidentChange", result)
+        return payload
+
+    def _invoke_unload(self, args):
+        try:
+            result = self.handler.unload(args.host, args.model)
+        except ServiceError:
+            raise
+        except Exception:
+            _handler_failed("abstraction.router/residents@1", "Unload")
+            raise ServiceError("internal", "handler failed") from None
+        payload = _service_result(_ResidentsUnloadResult, _write_oa_residents_unload_result, _read_oa_residents_unload_result, "ResidentChange", result)
         return payload

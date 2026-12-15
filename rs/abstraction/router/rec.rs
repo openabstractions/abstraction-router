@@ -110,8 +110,10 @@ pub mod reasoning_effort {
     pub const LOW: &str = "low";
     pub const MEDIUM: &str = "medium";
     pub const HIGH: &str = "high";
+    pub const MAX: &str = "max";
+    pub const ON: &str = "on";
     /// Every name this definition declares, in declaration order.
-    pub const ALL: [&str; 4] = [NONE, LOW, MEDIUM, HIGH];
+    pub const ALL: [&str; 6] = [NONE, LOW, MEDIUM, HIGH, MAX, ON];
 }
 
 /// Names of the open vocabulary EngineCause. A reader keeps a name it has never heard
@@ -376,6 +378,25 @@ impl ::std::cmp::PartialEq<&str> for HostsObservationOutcome {
     }
 }
 
+/// Names of the open vocabulary ResidentOutcome. A reader keeps a name it has never heard
+/// of, so fields carry `String` and a match needs an arm for the rest.
+pub mod resident_outcome {
+    pub const LOADED: &str = "loaded";
+    pub const LOADING: &str = "loading";
+    pub const UNLOADED: &str = "unloaded";
+    pub const UNLOADING: &str = "unloading";
+    pub const NOT_LOADED: &str = "not_loaded";
+    pub const INSUFFICIENT: &str = "insufficient";
+    pub const KEPT: &str = "kept";
+    pub const UNSUPPORTED: &str = "unsupported";
+    pub const UNKNOWN: &str = "unknown";
+    pub const INVALID: &str = "invalid";
+    pub const FORBIDDEN: &str = "forbidden";
+    pub const UNAVAILABLE: &str = "unavailable";
+    /// Every name this definition declares, in declaration order.
+    pub const ALL: [&str; 12] = [LOADED, LOADING, UNLOADED, UNLOADING, NOT_LOADED, INSUFFICIENT, KEPT, UNSUPPORTED, UNKNOWN, INVALID, FORBIDDEN, UNAVAILABLE];
+}
+
 /// Names of the open vocabulary ServiceErrorCode. A reader keeps a name it has never heard
 /// of, so fields carry `String` and a match needs an arm for the rest.
 pub mod service_error_code {
@@ -439,10 +460,10 @@ pub struct Observation {
     pub cache_age_ms: i64,
 }
 
-/// The reasoning controls a model takes. efforts are the chat@3 effort words it
-/// answers to, approximated ones included; budget is true when it also takes a
-/// reasoning token budget; default_effort is what it reasons at when the caller
-/// names none.
+/// The reasoning controls a model takes. efforts are the levels the model has
+/// as its own; a level the host reads as another one is left out; budget is
+/// true when it also takes a reasoning token budget; default_effort is what it
+/// reasons at when the caller names none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReasoningSupport {
     pub efforts: ::std::vec::Vec<::std::string::String>,
@@ -634,9 +655,10 @@ pub struct ModelsSnapshot {
 /// other host; it is omitted for a pinned model. loaded_by is oa when OA loaded
 /// the model and lent it to the engine, and engine when the engine read the
 /// model file itself; load_reason is then the one-line reason the loan was not
-/// made. Each host adapter fills what its host reports and omits the rest.
-/// Display data; abstraction.resource/table@1 stays the authority for holds and
-/// accounting.
+/// made. unloadable is true when residents@1 Unload can free this model: OA's
+/// model host, or a wire with an unload. Each host adapter fills what its host
+/// reports and omits the rest. Display data; abstraction.resource/table@1 stays
+/// the authority for holds and accounting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResidentModel {
     pub model: ::std::string::String,
@@ -646,6 +668,7 @@ pub struct ResidentModel {
     pub unload_at: ::std::string::String,
     pub loaded_by: ::std::string::String,
     pub load_reason: ::std::string::String,
+    pub unloadable: bool,
 }
 
 /// residents details each resident model its host reports facts for: its cards,
@@ -868,6 +891,24 @@ pub struct HostsObservation {
     pub next: ::std::string::String,
 }
 
+/// The answer to Load or Unload. loaded and unloaded mean done. loading and
+/// unloading mean the change goes on after the caller's time ended, and Hosts
+/// shows its end. not_loaded answers Unload for a model the host does not hold.
+/// insufficient means the memory a load needs is held by programs that are
+/// never asked (RES-L3), and reason names the program holding most of it. kept
+/// means the person keeps the memory of the app the change would ask (RES-L3's
+/// switch). unsupported means the host's wire has no load or unload. freed is
+/// the bytes the resource's total fell by on unloaded. reason is display-grade
+/// text, never a path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResidentChange {
+    pub outcome: ::std::string::String,
+    pub host: ::std::string::String,
+    pub model: ::std::string::String,
+    pub freed: i64,
+    pub reason: ::std::string::String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct OARouterModalitiesArguments {
     cursor: ::std::string::String,
@@ -905,6 +946,18 @@ struct OARouterObserveOfferArguments {
 struct OARouterObserveHostsArguments {
     after: ::std::string::String,
     wait_ms: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAResidentsLoadArguments {
+    host: ::std::string::String,
+    model: ::std::string::String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAResidentsUnloadArguments {
+    host: ::std::string::String,
+    model: ::std::string::String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -964,6 +1017,16 @@ struct OARouterObserveOfferResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OARouterObserveHostsResult {
     value: HostsObservation,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAResidentsLoadResult {
+    value: ResidentChange,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OAResidentsUnloadResult {
+    value: ResidentChange,
 }
 
 fn enc_host_allowance(out: &mut ::std::vec::Vec<u8>, v: &HostAllowance, depth: i32) {
@@ -1747,6 +1810,14 @@ fn enc_resident_model(out: &mut ::std::vec::Vec<u8>, v: &ResidentModel, depth: i
         out.extend_from_slice(b": ");
         esc(out, &v.load_reason);
     }
+    if v.unloadable {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "unloadable");
+        out.extend_from_slice(b": ");
+        out.extend_from_slice(if v.unloadable { b"true" } else { b"false" });
+    }
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -2508,6 +2579,54 @@ fn enc_hosts_observation(out: &mut ::std::vec::Vec<u8>, v: &HostsObservation, de
     out.push(b'}');
 }
 
+fn enc_resident_change(out: &mut ::std::vec::Vec<u8>, v: &ResidentChange, depth: i32) {
+    let n = v.host.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.model.len();
+    if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if !(0..=9223372036854775807).contains(&v.freed) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.reason.len();
+    if n > 200 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.reason.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "outcome");
+    out.extend_from_slice(b": ");
+    esc(out, &v.outcome);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.extend_from_slice(b": ");
+    esc(out, &v.host);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "model");
+    out.extend_from_slice(b": ");
+    esc(out, &v.model);
+    if v.freed != 0 {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "freed");
+        out.extend_from_slice(b": ");
+        num(out, v.freed);
+    }
+    if !v.reason.is_empty() {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "reason");
+        out.extend_from_slice(b": ");
+        esc(out, &v.reason);
+    }
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
 fn enc_oa_router_modalities_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARouterModalitiesArguments, depth: i32) {
     let n = v.cursor.len();
     if n > 256 { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
@@ -2619,6 +2738,54 @@ fn enc_oa_router_observe_hosts_arguments(out: &mut ::std::vec::Vec<u8>, v: &OARo
     esc(out, "wait_ms");
     out.extend_from_slice(b": ");
     num(out, v.wait_ms);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_residents_load_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAResidentsLoadArguments, depth: i32) {
+    let n = v.host.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.host.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.model.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.model.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.extend_from_slice(b": ");
+    esc(out, &v.host);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "model");
+    out.extend_from_slice(b": ");
+    esc(out, &v.model);
+    out.push(b'\n');
+    pad(out, depth);
+    out.push(b'}');
+}
+
+fn enc_oa_residents_unload_arguments(out: &mut ::std::vec::Vec<u8>, v: &OAResidentsUnloadArguments, depth: i32) {
+    let n = v.host.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.host.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    let n = v.model.len();
+    if !(1..=256).contains(&n) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    if v.model.chars().any(char::is_control) { std::panic::panic_any(Refusal{word:"bad_value",offset:0}); }
+    out.push(b'{');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "host");
+    out.extend_from_slice(b": ");
+    esc(out, &v.host);
+    out.push(b',');
+    out.push(b'\n');
+    pad(out, depth + 1);
+    esc(out, "model");
+    out.extend_from_slice(b": ");
+    esc(out, &v.model);
     out.push(b'\n');
     pad(out, depth);
     out.push(b'}');
@@ -4599,6 +4766,7 @@ fn decode_resident_model(r: &mut Reader) -> ::std::result::Result<ResidentModel,
     let mut field_unload_at: ::std::string::String = ::std::default::Default::default();
     let mut field_loaded_by: ::std::string::String = ::std::default::Default::default();
     let mut field_load_reason: ::std::string::String = ::std::default::Default::default();
+    let mut field_unloadable: bool = ::std::default::Default::default();
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -4665,6 +4833,13 @@ fn decode_resident_model(r: &mut Reader) -> ::std::result::Result<ResidentModel,
                     seen |= 64;
                     field_load_reason = r.string()?;
                 }
+                "unloadable" => {
+                    if seen & 128 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 128;
+                    field_unloadable = r.boolean()?;
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -4705,6 +4880,7 @@ fn decode_resident_model(r: &mut Reader) -> ::std::result::Result<ResidentModel,
         unload_at: field_unload_at,
         loaded_by: field_loaded_by,
         load_reason: field_load_reason,
+        unloadable: field_unloadable,
     })
 }
 
@@ -6218,6 +6394,106 @@ fn decode_hosts_observation(r: &mut Reader) -> ::std::result::Result<HostsObserv
     })
 }
 
+fn decode_resident_change(r: &mut Reader) -> ::std::result::Result<ResidentChange, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_outcome: ::std::string::String = ::std::default::Default::default();
+    let mut field_host: ::std::string::String = ::std::default::Default::default();
+    let mut field_model: ::std::string::String = ::std::default::Default::default();
+    let mut field_freed: i64 = ::std::default::Default::default();
+    let mut field_reason: ::std::string::String = ::std::default::Default::default();
+    let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "outcome" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_outcome = r.string()?;
+                }
+                "host" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_host = r.string()?;
+                }
+                "model" => {
+                    if seen & 4 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 4;
+                    field_model = r.string()?;
+                }
+                "freed" => {
+                    if seen & 8 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 8;
+                    field_freed = r.integer(i64::MIN, i64::MAX)?;
+                }
+                "reason" => {
+                    if seen & 16 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 16;
+                    field_reason = r.string()?;
+                }
+                _ => {
+                    if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
+                    r.skip_value()?;
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 7 != 7 {
+        return r.refuse("missing_field");
+    }
+    let n = field_host.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    let n = field_model.len();
+    if n > 256 { return r.refuse("bad_value"); }
+    if !(0..=9223372036854775807).contains(&field_freed) { return r.refuse("bad_value"); }
+    let n = field_reason.len();
+    if n > 200 { return r.refuse("bad_value"); }
+    if field_reason.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(ResidentChange {
+        outcome: field_outcome,
+        host: field_host,
+        model: field_model,
+        freed: field_freed,
+        reason: field_reason,
+    })
+}
+
 fn decode_oa_router_modalities_arguments(r: &mut Reader) -> ::std::result::Result<OARouterModalitiesArguments, Refusal> {
     if r.at() != b'{' {
         return r.refuse("wrong_type");
@@ -6643,6 +6919,144 @@ fn decode_oa_router_observe_hosts_arguments(r: &mut Reader) -> ::std::result::Re
     Ok(OARouterObserveHostsArguments {
         after: field_after,
         wait_ms: field_wait_ms,
+    })
+}
+
+fn decode_oa_residents_load_arguments(r: &mut Reader) -> ::std::result::Result<OAResidentsLoadArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_host: ::std::string::String = ::std::default::Default::default();
+    let mut field_model: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "host" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_host = r.string()?;
+                }
+                "model" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_model = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_host.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_host.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_model.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_model.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAResidentsLoadArguments {
+        host: field_host,
+        model: field_model,
+    })
+}
+
+fn decode_oa_residents_unload_arguments(r: &mut Reader) -> ::std::result::Result<OAResidentsUnloadArguments, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_host: ::std::string::String = ::std::default::Default::default();
+    let mut field_model: ::std::string::String = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "host" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_host = r.string()?;
+                }
+                "model" => {
+                    if seen & 2 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 2;
+                    field_model = r.string()?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 3 != 3 {
+        return r.refuse("missing_field");
+    }
+    let n = field_host.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_host.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = field_model.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if field_model.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(OAResidentsUnloadArguments {
+        host: field_host,
+        model: field_model,
     })
 }
 
@@ -7279,6 +7693,114 @@ fn decode_oa_router_observe_hosts_result(r: &mut Reader) -> ::std::result::Resul
     })
 }
 
+fn decode_oa_residents_load_result(r: &mut Reader) -> ::std::result::Result<OAResidentsLoadResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ResidentChange = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = decode_resident_change(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OAResidentsLoadResult {
+        value: field_value,
+    })
+}
+
+fn decode_oa_residents_unload_result(r: &mut Reader) -> ::std::result::Result<OAResidentsUnloadResult, Refusal> {
+    if r.at() != b'{' {
+        return r.refuse("wrong_type");
+    }
+    r.enter()?;
+    r.pos += 1;
+    let mut field_value: ResidentChange = ::std::default::Default::default();
+    let mut seen: u32 = 0;
+    r.skip_ws();
+    if r.at() != b'}' {
+        loop {
+            r.skip_ws();
+            if r.at() != b'"' {
+                return r.refuse("malformed");
+            }
+            let key = r.string()?;
+            r.skip_ws();
+            if r.at() != b':' {
+                return r.refuse("malformed");
+            }
+            r.pos += 1;
+            r.skip_ws();
+            match key.as_str() {
+                "value" => {
+                    if seen & 1 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 1;
+                    field_value = decode_resident_change(r)?;
+                }
+                _ => {
+                    return r.refuse("unknown_field");
+                }
+            }
+            r.skip_ws();
+            if r.at() != b',' {
+                break;
+            }
+            r.pos += 1;
+        }
+    }
+    if r.at() != b'}' {
+        return r.refuse("malformed");
+    }
+    r.pos += 1;
+    r.depth -= 1;
+    if seen & 1 != 1 {
+        return r.refuse("missing_field");
+    }
+    Ok(OAResidentsUnloadResult {
+        value: field_value,
+    })
+}
+
 pub fn decode(data: &[u8]) -> ::std::result::Result<PickRequest, Refusal> {
     let mut r = Reader { buf: data, pos: 0, depth: 0 };
     r.skip_ws();
@@ -7819,6 +8341,24 @@ impl JsonRecord for HostsObservation {
     }
 }
 
+impl JsonRecord for ResidentChange {
+    fn to_json(&self) -> ::std::vec::Vec<u8> {
+        let mut out = ::std::vec::Vec::new();
+        enc_resident_change(&mut out, self, 0);
+        out
+    }
+    fn from_json(data: &[u8]) -> ::std::result::Result<Self, Refusal> {
+        let mut r = Reader { buf: data, pos: 0, depth: 0 };
+        r.skip_ws();
+        let v = decode_resident_change(&mut r)?;
+        r.skip_ws();
+        if r.pos < r.buf.len() {
+            return r.refuse("trailing_bytes");
+        }
+        Ok(v)
+    }
+}
+
 fn service_check_host_allowance(_v: &HostAllowance) -> ::std::result::Result<(), Refusal> {
     Ok(())
 }
@@ -7873,6 +8413,28 @@ fn service_check_oa_router_observe_hosts_arguments(v: &OARouterObserveHostsArgum
     if n > 256 { return r.refuse("bad_value"); }
     if v.after.chars().any(char::is_control) { return r.refuse("bad_value"); }
     if !(0..=30000).contains(&v.wait_ms) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_residents_load_arguments(v: &OAResidentsLoadArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0 };
+    let n = v.host.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.host.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.model.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.model.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    Ok(())
+}
+
+fn service_check_oa_residents_unload_arguments(v: &OAResidentsUnloadArguments) -> ::std::result::Result<(), Refusal> {
+    let r = Reader { buf: &[], pos: 0, depth: 0 };
+    let n = v.host.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.host.chars().any(char::is_control) { return r.refuse("bad_value"); }
+    let n = v.model.len();
+    if !(1..=256).contains(&n) { return r.refuse("bad_value"); }
+    if v.model.chars().any(char::is_control) { return r.refuse("bad_value"); }
     Ok(())
 }
 
@@ -8161,6 +8723,94 @@ impl<T: FrameTransport> RouterClient<T> {
             if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
             Some(_observe_result)
         })
+    }
+}
+
+/// Load and free the models hosts hold, for the Panel's Models page and any
+/// caller its rights allow. Every call asks the configured rights decision with
+/// no cached permit; with none every call is forbidden.
+pub trait Residents {
+    type Error;
+    /// Load model on host as a request for it would, and keep it loaded until
+    /// its memory is needed (MODELHOST-H8). Holders of the memory it needs are
+    /// asked to yield at the end of their running calls. The call waits for the
+    /// load to finish within the caller's time; past it the load goes on and
+    /// the answer is loading. A model already loaded answers loaded. A host
+    /// named <remote>/<host> is asked on that runtime. Gated by
+    /// abstraction.router/resident.load on resource
+    /// abstraction.router/residents@1.
+    fn load(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error>;
+    /// Free the memory model holds on host. OA's model host waits until no call
+    /// uses the model, saves each conversation, then stops it; calls that
+    /// arrive meanwhile wait and load it again afterwards. A stock server is
+    /// sent its wire's unload after the router's own calls to that model end.
+    /// The call waits within the caller's time; past it the stop goes on and
+    /// the answer is unloading. A host named <remote>/<host> is asked on that
+    /// runtime. Gated by abstraction.router/resident.unload on resource
+    /// abstraction.router/residents@1.
+    fn unload(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error>;
+}
+
+pub struct ResidentsClient<T> {
+    transport: T,
+}
+
+impl<T> ResidentsClient<T> {
+    pub fn new(transport: T) -> Self {
+        Self { transport }
+    }
+
+    pub fn transport(&self) -> &T {
+        &self.transport
+    }
+}
+
+impl<T: FrameTransport> Residents for ResidentsClient<T> {
+    type Error = CallError<T::Error>;
+    fn load(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error> {
+        let args = OAResidentsLoadArguments { host, model };
+        let arguments = service_encode(&args, service_check_oa_residents_load_arguments, enc_oa_residents_load_arguments, decode_oa_residents_load_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/residents@1".into(), method: "Load".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.router/residents@1" || reply.method != "Load" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_residents_load_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
+    }
+
+    fn unload(&self, host: ::std::string::String, model: ::std::string::String) -> ::std::result::Result<ResidentChange, Self::Error> {
+        let args = OAResidentsUnloadArguments { host, model };
+        let arguments = service_encode(&args, service_check_oa_residents_unload_arguments, enc_oa_residents_unload_arguments, decode_oa_residents_unload_arguments).map_err(CallError::Refusal)?;
+        let request = OAServiceFrame { version: 1, service: "abstraction.router/residents@1".into(), method: "Unload".into(), arguments, timeout_ms: None };
+        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
+        if reply.version != 1 {
+            return Err(CallError::Dispatch("unknown_version"));
+        }
+        if reply.service != "abstraction.router/residents@1" || reply.method != "Unload" {
+            return Err(CallError::Dispatch("mismatched_response"));
+        }
+        if !reply.ok {
+            let error = service_decode(&reply.payload, decode_oa_service_error).map_err(CallError::Refusal)?;
+            if error.code.is_empty() {
+                return Err(CallError::Dispatch("invalid_error"));
+            }
+            return Err(CallError::Service(ServiceError { code: error.code, message: error.message }));
+        }
+        let result = service_decode(&reply.payload, decode_oa_residents_unload_result).map_err(CallError::Refusal)?;
+        Ok(result.value)
     }
 }
 
