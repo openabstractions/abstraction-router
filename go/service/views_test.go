@@ -122,9 +122,11 @@ func TestReadonlyPickRetainsAuditWithoutDomainActuation(t *testing.T) {
 	if len(audit) != 2 || audit[0].Caller != caller.Peer.Program() {
 		t.Fatal("missing permitted read audit", audit)
 	}
+	// The audit stays on this runtime; a paired caller's Hosts read leaves
+	// out this runtime's routing history.
 	listed, err := v.Hosts(false)
-	if err != nil || len(listed.Asked) != 2 {
-		t.Fatal("audit not readable", listed, err)
+	if err != nil || len(listed.Asked) != 0 {
+		t.Fatal("paired caller read the audit", listed, err)
 	}
 }
 

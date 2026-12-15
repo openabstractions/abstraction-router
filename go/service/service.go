@@ -538,7 +538,7 @@ func fromWireOfferRequest(o wire.OfferRequest) router.Request {
 // toWireOffer is the one place that carries router.Offer's fields onto the
 // generated wire.Offer. convert_test.go's reflection parity test covers it.
 func toWireOffer(o router.Offer) wire.Offer {
-	return wire.Offer{Family: o.Family, Names: o.Names, Servers: o.Servers, Context: o.Context, ContextSource: wire.ContextSource(o.ContextSource), Input: o.Input, Unknown: o.Unknown, Title: o.Title, Output: o.Output}
+	return wire.Offer{Family: o.Family, Names: o.Names, Servers: o.Servers, Context: o.Context, ContextSource: wire.ContextSource(o.ContextSource), Input: o.Input, Unknown: o.Unknown, Title: o.Title, Output: o.Output, Reasoning: o.Reasoning}
 }
 
 func (answer answerFunc) Offer(request wire.OfferRequest) (wire.OfferSnapshot, error) {

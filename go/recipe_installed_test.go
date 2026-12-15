@@ -142,3 +142,24 @@ func TestInventoryObjectRecipesAreUnchanged(t *testing.T) {
 		t.Fatalf("model host offers %+v, states %+v", offers, states)
 	}
 }
+
+// A recipe that names a part by digest and by the store object the provider
+// reads it from is offered while storage holds the digest; the store object
+// gates nothing.
+func TestRecipeWithStoreObjectsBesideDigestsIsOffered(t *testing.T) {
+	const model = "user.Z-Image-Turbo"
+	host, held := recipeHost(t, map[string][]string{model: {"main", "vae"}})
+	for _, role := range []string{"main", "vae"} {
+		host.EngineObjects = append(host.EngineObjects, ModelObject{Store: "models", Object: model + "-" + role, Role: role,
+			Engines: []ModelEngine{{Host: host.Name, Model: model, Engine: "sdcpp", Source: "provider-binding-v1:fixture", Role: role}}})
+	}
+	routes := New(host)
+	routes.SetHeld(held[model])
+	if got := offered(t, routes, host.Name); !slices.Equal(got, []string{model}) {
+		t.Fatalf("offered %v, want %s", got, model)
+	}
+	routes.SetHeld(held[model][:1])
+	if got := offered(t, routes, host.Name); len(got) != 0 {
+		t.Fatalf("offered %v with one part's digest gone", got)
+	}
+}

@@ -409,6 +409,7 @@
 <tr><td>7</td><td><code>unknown</code></td><td><code>list&lt;string&gt;</code></td><td>optional · omitted when zero</td><td>—</td></tr>
 <tr><td>8</td><td><code>title</code></td><td><code>string</code></td><td>optional · omitted when zero; length ..128 UTF-8 bytes; refusal <code>bad_value</code></td><td>—</td></tr>
 <tr><td>9</td><td><code>output</code></td><td><code>i64</code></td><td>optional · omitted when zero; range 0..9223372036854775807; refusal <code>bad_value</code></td><td>—</td></tr>
+<tr><td>10</td><td><code>reasoning</code></td><td><code>ReasoningSupport</code></td><td>optional · omitted when absent</td><td>—</td></tr>
 </tbody></table></div>
 <h3 id="struct-OfferSnapshot"><code>OfferSnapshot</code></h3>
 <p class="meta">unknown fields <code>grant</code></p>
@@ -575,7 +576,7 @@
 <thead><tr><th>name</th><th>type</th><th>value</th></tr></thead>
 <tbody>
 <tr><td><code>profiles</code></td><td><code>list&lt;string&gt;</code></td><td><code>chat, embed, transcription, speech, image, live, video</code></td></tr>
-<tr><td><code>models_wires</code></td><td><code>list&lt;string&gt;</code></td><td><code>ollama-api, lemonade-api-v1, lmstudio-rest-v0</code></td></tr>
+<tr><td><code>models_wires</code></td><td><code>list&lt;string&gt;</code></td><td><code>ollama-api</code></td></tr>
 <tr><td><code>verdicts</code></td><td><code>list&lt;string&gt;</code></td><td><code>resident, would-load, hosted, unservable, not-here, unparseable, unauthorised, no-host</code></td></tr>
 <tr><td><code>wire_kinds</code></td><td><code>list&lt;string&gt;</code></td><td><code>openai-compatible, anthropic-messages, deepgram-prerecorded, elevenlabs-stream, stability-v2beta, fal-queue, replicate-predictions, openai-realtime, oa-remote@1</code></td></tr>
 <tr><td><code>credential_consumers</code></td><td><code>list&lt;string&gt;</code></td><td><code>abstraction.router/router@1</code></td></tr>

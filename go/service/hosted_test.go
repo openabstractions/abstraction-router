@@ -19,7 +19,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 const secret = "sk-FIXTURE-hosted-19ab"
@@ -63,7 +63,7 @@ func TestHostedCallerListingUsesRecheckedPeerOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 	for range 2 {
-		view, err := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).Hosts(true)
+		view, err := client.NewRouterClient(listen.FrameClient{Endpoint: endpoint}).Hosts(true)
 		if err != nil || len(view.Hosts) != 2 {
 			t.Fatal(view, err)
 		}
@@ -140,7 +140,7 @@ func TestHostedHostOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	c := client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 	hosts, err := c.Hosts(true)
 	if err != nil {
 		t.Fatal(err)

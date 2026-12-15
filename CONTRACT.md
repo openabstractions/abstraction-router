@@ -141,9 +141,9 @@ holds wins, and otherwise the server's own order decides; the outcome's
 `model` and `why` name the served alias (A-F20). The router reads a name
 stating a quant as that quant, which every alias stating the same quant
 serves, and a name ending in a model-file extension as that file alone. A
-name equal to one server's full listed alias is also exact; for llama.cpp
-that is the file-derived name. A bare family name (`qwen3.6-35b-a3b`,
-`qwen/qwen3.6-35b-a3b`) stays a family request. A caller that needs one file names the
+name equal to one server's full listed alias is also exact; for a file-serving
+engine that is the file-derived name. A bare family name (`tiny-7b`,
+`acme/tiny-7b`) stays a family request. A caller that needs one file names the
 file or its quant, and `RequestV3.model_ref` names content once it resolves.
 
 **[ROUTE-D4] `PickRequest.allowed` bounds which servers may answer.**
@@ -194,17 +194,23 @@ OpenRouter's `top_provider.max_completion_tokens`), else the limit its
 engine package's `profile` key `output` states (architect ruling 49.10),
 else 0. `output` MUST be the smallest `output_length` across the counted
 aliases that state one, and 0 when none does.
+`reasoning` is the reasoning controls every counted alias takes, each read
+from its `ModelCapabilities.reasoning` as `Models` answers it to the same
+caller. It MUST be present only when every counted alias states `reasoning`;
+`efforts` MUST be the levels every counted alias states, in `ReasoningEffort`
+order; `budget` MUST be true only when every counted alias takes a budget;
+`default_effort` MUST be the default every counted alias states when they all
+state the same one and it is among `efforts`, and absent otherwise. It is
+display data and grants nothing.
 Families are listed in UTF-8 byte order of `family`. The fold reads the
 latest survey (`fresh` surveys first) and sends nothing to a server on this
-machine; the servers that fix their window at load are a router host-table
-fact: Lemonade and Ollama. Ollama's effective length is the running model's
-`/api/ps` `context_length`, else the Modelfile `num_ctx` in `/api/show`
-`parameters`. LM Studio reports a loaded model's `loaded_context_length` in
-`/api/v0/models` as its effective length. `LoadedWindow` reads one alias's
-window from its server at request time for these three servers and, on
-Ollama, loads a model whose window is unknown with a prompt-less
-`/api/generate`, as the request would load it (inference INF-Q7). `research/opencode-inventory/DECISION.md` records the
-decision; `go/testdata/offer.json` holds the cases.
+machine; the servers that fix their window at load are a fact of their
+models wire (`models_wires` in router.thrift). Each models wire states where a
+running model's effective length is read and where a model's configured window
+is read. `LoadedWindow` reads one alias's window from its server at request
+time for a server whose models wire reports it and, on a wire that can load a
+model without a request, loads a model whose window is unknown, as the request
+would load it (inference INF-Q7). `go/testdata/offer.json` holds the cases.
 
 **[ROUTE-D9] A model serves only the profiles named for it.** Each alias
 MUST be judged by the first source in this table that names profiles for
@@ -214,7 +220,7 @@ server by name, so one alias's profiles never decide another's.
 | server | names an alias's profiles | when it names none, the alias serves |
 | --- | --- | --- |
 | native provider | its declaration's `models` entries | (every entry names some) |
-| LM Studio, Ollama | the server's own model metadata | the server's profiles |
+| a server whose models wire reports profiles | the server's own model metadata | the server's profiles |
 | remote runtime | its own `Models` alias `profiles`, kept to the profiles declared for the remote | the profiles declared for the remote |
 | any other server | nothing | the server's profiles |
 
@@ -265,7 +271,7 @@ MUST answer the offers `Offer` answers for the same request (`ROUTE-D8`) with
 a `cursor` carrying the offers' digest, bound to the exact request, runtime and pairing scope. An empty cursor MUST answer at once; a
 `fresh` request surveys before that first reading only. Given a cursor, it
 MUST answer once the offers' digest differs from it, or when `wait_ms` ends
-with the unchanged offers and cursor. `wait_ms` is 0..30 000; another value
+with the unchanged offers and cursor. A change in any field of an offer, its reasoning controls among them, changes its digest. `wait_ms` is 0..30 000; another value
 answers `invalid`. A caller's own deadline shortens the wait and leaves one
 second for the reply. What a wait reads MUST be renewed by every survey, whoever starts it (ROUTE-D12).
 A wait given a cursor MUST start no survey. One reading per request and survey
@@ -312,7 +318,17 @@ backing off from. `Offer`, `Models`, `Residency`, `Hosts`, `Route`, `Pick`
 and the first reading of `ObserveOffer` MUST read every host past its bound
 before answering, waiting at most the caller's deadline less 1 s and the
 survey's 30 s. A host that has not answered by then keeps its last reading,
-and the answer carries that reading's age in `cache_age_ms`. A `Route` or
+and the answer carries that reading's age in `cache_age_ms`. A paired runtime
+or hosted server holds back a non-fresh read for at most 3 s, the bound of one
+survey call to one provider. A host with no reading by then stands in the
+answer as an outage, `up` false with `availability_cause`
+`transport_unavailable`, and the servers that answered are committed; the
+runtime writes one log line per such server and start. A late reading that
+arrives within the survey's 30 s commits by itself, under its survey's start
+number, and wakes `ObserveOffer` and `ObserveHosts`; it never replaces a
+reading of that host from a later survey. A non-fresh read at whose deadline
+no host of the roster has ever answered MUST return `unavailable`, naming the
+hosts still answering. A `Route` or
 `Pick` naming a model no committed reading lists MUST read every server on
 this machine and every paired runtime not backing off once per request,
 whatever their bound, before answering `not_here` or `no_host`. Storing a
@@ -356,7 +372,7 @@ model in `resident` whose host reports facts for it. `cards` uses
 abstraction.resource's `card:<n>` names, one per card the model occupies.
 `unload_at` is when the host unloads the model if nothing uses it:
 `last_used` plus the `--idle` an operator set for OA's model host, and
-Ollama's `expires_at` for an Ollama host; it is omitted for a pinned model and
+the host's own expiry where its models wire reports one; it is omitted for a pinned model and
 for a resident with no idle deadline (MODELHOST-H8). Each host
 adapter fills what its host reports and omits the rest. `loaded_by` is `oa`
 when OA loaded the model and lent it to the engine, and `engine` when the
@@ -398,8 +414,8 @@ the hosted server's model listing. A listing's supported parameters state
 `tools_required` from `tool_choice` and `tools_parallel` from
 `parallel_tool_calls`. Voices that do not fit the description's
 32 entries are left out and the model's other facts stay stated. The
-Lemonade provider states kokoro-v1's voices: exactly the voices its speaker
-admits (INF-KO3). A fact
+provider of a speech engine states its model's voices: exactly the voices its
+speaker admits (INF-KO3). A fact
 no source states is absent and never guessed. Two servers of one family
 carry two aliases with their own capabilities, never a merged value.
 Context stays in `context_length` and `effective_context_length`.
@@ -418,8 +434,8 @@ different models.
 
 **[ROUTE-N2] A server's alias reaches a store's own name by exact match.**
 An adapter that knows its server abbreviates names MUST complete them to
-the store's own spelling (Ollama: `library/` prefixed when the alias
-carries no slash) before matching. The service MUST NOT match by any tail
+the store's own spelling (a manifest store: `library/` prefixed when the
+alias carries no slash) before matching. The service MUST NOT match by any tail
 of a name starting after a slash. The descriptor match and each `held_in`
 index use this same function. A server alias reaches both through it
 (measured against the owner's inventory; see HISTORY.md).
@@ -491,9 +507,17 @@ mutual-TLS remote transport, and its models fold into this router's
 families like any other server's. Its own servers MUST be listed under
 `<remote-name>/<server>`, each carrying `domain: <remote-name>`; a caller
 can tell which machine actually answers a call from it. The remote
-runtime's names, states and credential names are its own; it applies its
-own credential to the requests it performs on this runtime's behalf, and
-this router MUST NOT carry or apply it.
+runtime's names, states and credential names are its own, and this router
+MUST NOT carry or apply them. A paired runtime performs requests for another
+runtime only on its own computer's servers, and its `Models` and `Hosts` for
+a paired caller list only those servers. That answer leaves out every
+alias, object, engine and offered engine on a hosted server or another
+paired computer, and a family left with none. It carries no routing
+history (`asked`, `doubled`), no memory holders and no caller record. Each
+own server row leaves out its address (`base`), declaring program, credential
+name and diagnostic `why`; its resident details leave out `loaded_by`,
+`load_reason` and `unloadable`. An `Offer` keeps only own servers, and a
+`Pick` for a hidden server reads `unservable` with no server named.
 
 A paired runtime's `Offer` is
 asked only by a read this runtime's caller makes (`ROUTE-D12`). Its
@@ -610,7 +634,9 @@ false, `why` `engine:not_installed:<host>` and availability cause
 producer's account of installation. A host its registration reads
 unavailable, such as a provider stopped after failed starts (facade FAC-R2),
 is listed with `up` and `servable` false, `why` its reason word
-(`start_failed:<host>`) and availability cause `configuration`. Its models
+(`start_failed:<host>`) and availability cause `configuration`. A provider
+whose program is missing from this computer while its registration stays is
+such a host, with why `program:missing:<host>`. Its models
 stay listed with `servable` false, and no route goes to it: another server
 holding the model takes the request. If no other server holds it, the route
 reply keeps the host in `installed_on`.
@@ -648,11 +674,11 @@ remain protocol refusals under `ROUTE-A1` and `ROUTE-E2`.
 | `invalid_request` | ROUTE-E2 | the request could not be parsed as a valid call |
 | `caller_refused` | ROUTE-E2 | the caller could not be bound or rechecked |
 | `unknown_operation` | ROUTE-E2 | the frame named an operation the service does not serve |
-| `unavailable` | ROUTE-E2 | a policy decision could not be obtained (`rights:unavailable`), or a fresh survey did not finish within the call |
+| `unavailable` | ROUTE-E2 | a policy decision could not be obtained (`rights:unavailable`), or a fresh survey did not finish within the call, or no host has answered a non-fresh read by its deadline |
 | `forbidden` | ROUTE-E2 | rights refused the action |
 | `offered` | ROUTE-E3 | the current model offers, including an empty inventory |
 | `invalid` | ROUTE-E3 | the offer request has unsupported semantics |
-| `unavailable` | ROUTE-E3 | the offer or its policy decision could not be obtained, or a fresh survey did not finish within the call |
+| `unavailable` | ROUTE-E3 | the offer or its policy decision could not be obtained, or a fresh survey did not finish within the call, or no host has answered a non-fresh read by its deadline |
 | `not_permitted` | ROUTE-E3 | the verified subject's inventory rule refuses |
 | `forbidden` | ROUTE-E3 | the receiving boundary refuses |
 
@@ -688,10 +714,9 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
 `go/hosts.go:208` and `go/unload.go@4b7f684db7:28,40` supply these defaults and wrapper.
 
 - ROUTE-N2 matches a server's completed alias to a store's name exactly,
-  never by a tail after a slash. Docker and Ollama, the platforms this
-  matching serves, complete a short name to its own canonical spelling and
-  match only that (`tiny:1b` becomes `registry.ollama.ai/library/tiny:1b`,
-  `ubuntu` becomes `docker.io/library/ubuntu`); neither completes a caller's
+  never by a tail after a slash. Container registries and manifest model
+  stores complete a short name to its own canonical spelling and match only
+  that (`ubuntu` becomes `docker.io/library/ubuntu`); neither completes a caller's
   guess against an arbitrary stored suffix (router review F5).
 - ROUTE-U1's audit is readable by any caller holding
   `abstraction.router/inventory.read`, not limited to an operator: it
@@ -704,10 +729,10 @@ maps to private source `4b7f684db7ab7adc36ffb36d3257814c83c63f34`, where
   `Offer`, added after the published method set, carries semantic refusals
   through `ROUTE-E3`'s typed result. The published `Models`, `Hosts` and
   `Pick` shapes retain their original refusal channel until `router@2`.
-- LM Studio also loads a model with a window, and the router reads it only
-  once the model is loaded: a cold LM Studio alias is bounded by its maximum.
+- A models wire that reports a window only once the model is loaded bounds a
+  cold alias by its maximum.
 - On ROUTE-S4's `unknown_method` fallback a remote's aliases reach this
-  router under the remote's own name, and a remote Lemonade alias loses its
+  router under the remote's own name, and a remote window-at-load alias loses its
   window-at-load marking: without an effective length it is bounded by its
   maximum, where the remote's own `Offer` would answer `unknown`.
 - A placement outside `local`, `hosted` and `any` is refused by the

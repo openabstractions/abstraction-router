@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -33,10 +31,14 @@ type Host struct {
 	// BindingID is the service-owned registration identity. It remains stable
 	// across restart and changes when the declaration is replaced. Product
 	// configurations without registration still bind their endpoint and wire.
-	BindingID  string
-	Base       string
-	Chat       string
-	Hosted     bool
+	BindingID string
+	Base      string
+	Chat      string
+	Hosted    bool
+	// Paired marks another computer's runtime that the person paired with
+	// this one. Runtime pairing sets it where it builds the host; a declared
+	// remote runtime leaves it false.
+	Paired     bool
 	Wire       string
 	Credential string
 	// DeclaredBy names what registered the host: operator for a person's
@@ -68,6 +70,12 @@ type Host struct {
 	// ahead of the request. The registration that makes the host sets it from
 	// the declaration's contracts.
 	Preloads bool
+	// StoredText reads whether a native provider's own endpoint description
+	// states StoredTextCapability on chat@4; the runtime then sends it stored
+	// message lists, tool lists and part digests. known is false while no
+	// description has been read. A non-nil wait waits for one until wait
+	// ends. It grants nothing. Nil reads as known and absent.
+	StoredText func(wait context.Context) (reads, known bool)
 	// Domain names the remote runtime an oa-remote@1 host is (remote.go).
 	Domain string
 	// Unavailable, when set, is read at each survey and route: a non-empty
@@ -83,13 +91,16 @@ type Host struct {
 	// CurrentUnavailable checks this host's current eligibility under the
 	// calling survey, Pick or Offer's context.
 	CurrentUnavailable func(context.Context) string
+	// ListPending reports whether this host's model list is still coming:
+	// its engine is starting, being checked or updating. Nil reads as false.
+	ListPending func() bool
 	// OutputLimits are the output token limits the host's engine package
 	// states in its profile key output, by model name. The registration
 	// that makes the host sets them before the host is shared; a limit the
 	// host's own model listing states outranks them.
 	OutputLimits map[string]int64
 	// windowAtLoad is true for a server that fixes its request window when a
-	// model loads (Lemonade's ctx_size, Ollama's num_ctx). Its model maximum
+	// model loads (a load option such as a context size). Its model maximum
 	// is no substitute for that window: an alias without a valid effective
 	// length makes its family's offered context unknown (ROUTE-D8).
 	windowAtLoad bool
@@ -239,7 +250,7 @@ func (h *Host) SpeechURL() string {
 }
 
 // SupportsSpeechFormat reports formats the selected backend can actually
-// produce. Piper's official server emits WAV; ElevenLabs mappings here are
+// produce. A piper-http server emits WAV; ElevenLabs mappings here are
 // limited to codecs expressible by speech@1. A remote runtime and a native
 // provider decide their own formats at their own admission.
 func (h *Host) SupportsSpeechFormat(format string) bool {
@@ -311,184 +322,6 @@ func fetchContext(ctx context.Context, url string, into any) (readErr error) {
 	return nil
 }
 
-// lemonadeModel is one entry of Lemonade's GET /api/v1/models listing.
-type lemonadeModel struct {
-	ID               string          `json:"id"`
-	Checkpoint       string          `json:"checkpoint"`
-	CloudProvider    string          `json:"cloud_provider"`
-	Downloaded       bool            `json:"downloaded"`
-	MaxContextWindow int64           `json:"max_context_window"`
-	ContextLength    json.RawMessage `json:"context_length"`
-}
-
-type lemonadeLoadedModel struct {
-	ModelName     string                     `json:"model_name"`
-	RecipeOptions map[string]json.RawMessage `json:"recipe_options"`
-}
-
-type lemonadeModelOptions struct {
-	ResolvedContextSize json.RawMessage `json:"resolved_ctx_size"`
-}
-
-const lemonadeOptionsConcurrency = 4
-
-func lemonadeList(ctx context.Context, h *Host) ([]lemonadeModel, error) {
-	var d struct {
-		Data []lemonadeModel `json:"data"`
-	}
-	if err := fetchContext(ctx, h.Base+"/api/v1/models", &d); err != nil {
-		return nil, err
-	}
-	return d.Data, nil
-}
-
-// lemonadeModelContexts keeps theoretical capacity separate from the context
-// Lemonade will use. Loaded models report their resident recipe's ctx_size;
-// unloaded models report the resolved context for their next load.
-func lemonadeModelContexts(ctx context.Context, h *Host, names []string) map[string]modelContext {
-	models, err := lemonadeList(ctx, h)
-	if err != nil {
-		return nil
-	}
-	var health struct {
-		All []lemonadeLoadedModel `json:"all_models_loaded"`
-	}
-	healthErr := fetchContext(ctx, h.Base+"/api/v1/health", &health)
-	if ctx.Err() != nil {
-		return nil
-	}
-	loaded := map[string]int64{}
-	loadedNames := map[string]struct{}{}
-	if healthErr == nil {
-		for _, model := range health.All {
-			loadedNames[model.ModelName] = struct{}{}
-			loaded[model.ModelName] = positiveJSONInteger(model.RecipeOptions["ctx_size"])
-		}
-	}
-	wanted := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		wanted[name] = struct{}{}
-	}
-	out := map[string]modelContext{}
-	optionsModels := make([]lemonadeModel, 0, len(models))
-	optionModelIDs := map[string]struct{}{}
-	for _, model := range models {
-		if !model.Downloaded {
-			continue
-		}
-		value := modelContext{maximum: model.MaxContextWindow}
-		if model.CloudProvider != "" {
-			effective := positiveJSONInteger(model.ContextLength)
-			value.effective = validEffective(effective, model.MaxContextWindow)
-			if _, ok := wanted[model.ID]; ok {
-				out[model.ID] = value
-			}
-			if model.Checkpoint != "" {
-				if _, ok := wanted[model.Checkpoint]; ok {
-					out[model.Checkpoint] = value
-				}
-			}
-			continue
-		}
-		_, loadedByID := loadedNames[model.ID]
-		_, loadedByCheckpoint := loadedNames[model.Checkpoint]
-		switch {
-		case loadedByID:
-			value.effective = validEffective(loaded[model.ID], model.MaxContextWindow)
-		case model.Checkpoint != "" && loadedByCheckpoint:
-			value.effective = validEffective(loaded[model.Checkpoint], model.MaxContextWindow)
-		default:
-			_, wantedID := wanted[model.ID]
-			_, wantedCheckpoint := wanted[model.Checkpoint]
-			if wantedID || wantedCheckpoint {
-				if _, seen := optionModelIDs[model.ID]; !seen {
-					optionModelIDs[model.ID] = struct{}{}
-					optionsModels = append(optionsModels, model)
-				}
-			}
-		}
-		if _, ok := wanted[model.ID]; ok {
-			out[model.ID] = value
-		}
-		if model.Checkpoint != "" {
-			if _, ok := wanted[model.Checkpoint]; ok {
-				out[model.Checkpoint] = value
-			}
-		}
-	}
-	if healthErr == nil {
-		for name, contextSize := range loaded {
-			if _, ok := wanted[name]; !ok {
-				continue
-			}
-			if _, known := out[name]; !known {
-				out[name] = modelContext{effective: contextSize}
-			}
-		}
-	}
-	if healthErr != nil {
-		// Without a reliable loaded set, options describe the planned load but
-		// cannot identify a currently resident model's effective context.
-		return out
-	}
-	if len(optionsModels) == 0 {
-		return out
-	}
-	type optionResult struct {
-		model    lemonadeModel
-		resolved int64
-	}
-	workers := min(lemonadeOptionsConcurrency, len(optionsModels))
-	jobs := make(chan lemonadeModel, len(optionsModels))
-	results := make(chan optionResult, len(optionsModels))
-	for _, model := range optionsModels {
-		jobs <- model
-	}
-	close(jobs)
-	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for model := range jobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				var options lemonadeModelOptions
-				if fetchContext(ctx, h.Base+"/api/v1/models/"+url.PathEscape(model.ID)+"/options", &options) != nil {
-					continue
-				}
-				resolved := validEffective(positiveJSONInteger(options.ResolvedContextSize), model.MaxContextWindow)
-				results <- optionResult{model: model, resolved: resolved}
-			}
-		}()
-	}
-	wg.Wait()
-	close(results)
-	optionValues := map[string]modelContext{}
-	for result := range results {
-		optionValues[result.model.ID] = modelContext{maximum: result.model.MaxContextWindow, effective: result.resolved}
-	}
-	for _, model := range models {
-		if model.CloudProvider != "" {
-			continue
-		}
-		value, ok := optionValues[model.ID]
-		if !ok {
-			continue
-		}
-		if _, ok := wanted[model.ID]; ok {
-			out[model.ID] = value
-		}
-		if model.Checkpoint != "" {
-			if _, ok := wanted[model.Checkpoint]; ok {
-				out[model.Checkpoint] = value
-			}
-		}
-	}
-	return out
-}
-
 // validEffective is effective when it counts as a request limit: positive and
 // at most a positive maximum. It is 0 otherwise, which reads as unknown.
 // Every reader of an effective context length judges it here (ROUTE-D8).
@@ -499,52 +332,6 @@ func validEffective(effective, maximum int64) int64 {
 	return effective
 }
 
-func Lemonade(base string) *Host {
-	return &Host{Name: "lemonade", Base: base, Chat: "/api/v1/chat/completions", windowAtLoad: true, AnyImageSize: true,
-		installed: func(ctx context.Context, h *Host) ([]string, error) {
-			d, err := lemonadeList(ctx, h)
-			if err != nil {
-				return nil, err
-			}
-			var out []string
-			for _, m := range d {
-				if m.Downloaded {
-					out = append(out, m.ID)
-					if m.Checkpoint != "" {
-						out = append(out, m.Checkpoint)
-					}
-				}
-			}
-			return out, nil
-		},
-		modelContexts: func(ctx context.Context, h *Host, names []string) map[string]modelContext {
-			return lemonadeModelContexts(ctx, h, names)
-		},
-		resident: func(ctx context.Context, h *Host) ([]string, error) {
-			var d struct {
-				ModelLoaded string `json:"model_loaded"`
-				All         []struct {
-					ModelName string `json:"model_name"`
-					Loaded    bool   `json:"loaded"`
-				} `json:"all_models_loaded"`
-			}
-			if err := fetchContext(ctx, h.Base+"/api/v1/health", &d); err != nil {
-				return nil, fmt.Errorf("health:%s", err)
-			}
-			var out []string
-			for _, m := range d.All {
-				if m.Loaded {
-					out = append(out, m.ModelName)
-				}
-			}
-			if d.ModelLoaded != "" && !has(out, d.ModelLoaded) {
-				out = append(out, d.ModelLoaded)
-			}
-			return out, nil
-		}}
-}
-
-// positiveJSONInteger accepts only a positive integral JSON number. Invalid,
 // absent, zero and negative host reports all mean that the limit is unknown.
 func positiveJSONInteger(raw json.RawMessage) int64 {
 	if len(raw) == 0 {
@@ -557,163 +344,6 @@ func positiveJSONInteger(raw json.RawMessage) int64 {
 	return n
 }
 
-// lmStudioModel is one entry of LM Studio's GET /api/v0/models listing
-// (lmstudio.ai/docs/developer/rest/endpoints). A loaded model also reports
-// the context length it was loaded with.
-type lmStudioModel struct {
-	ID                  string `json:"id"`
-	Type                string `json:"type"`
-	State               string `json:"state"`
-	MaxContextLength    int64  `json:"max_context_length"`
-	LoadedContextLength int64  `json:"loaded_context_length"`
-}
-
-func LMStudio(base string) *Host {
-	list := func(ctx context.Context, h *Host) ([]lmStudioModel, error) {
-		var d struct {
-			Data []lmStudioModel `json:"data"`
-		}
-		err := fetchContext(ctx, h.Base+"/api/v0/models", &d)
-		return d.Data, err
-	}
-	return &Host{Name: "lmstudio", Base: base, Chat: "/v1/chat/completions", loadedWindow: true,
-		installed: func(ctx context.Context, h *Host) ([]string, error) {
-			d, err := list(ctx, h)
-			if err != nil {
-				return nil, err
-			}
-			var out []string
-			for _, m := range d {
-				if lmStudioProfiles(m.Type) != nil {
-					out = append(out, m.ID)
-				}
-			}
-			return out, nil
-		},
-		modelProfiles: func(ctx context.Context, h *Host, names []string) map[string][]string {
-			d, err := list(ctx, h)
-			if err != nil {
-				return nil
-			}
-			out := map[string][]string{}
-			for _, m := range d {
-				if p := lmStudioProfiles(m.Type); p != nil && has(names, m.ID) {
-					out[m.ID] = p
-				}
-			}
-			return out
-		},
-		modelContexts: func(ctx context.Context, h *Host, names []string) map[string]modelContext {
-			d, err := list(ctx, h)
-			if err != nil {
-				return nil
-			}
-			out := map[string]modelContext{}
-			for _, m := range d {
-				if !has(names, m.ID) {
-					continue
-				}
-				value := modelContext{maximum: max(m.MaxContextLength, 0)}
-				if m.State == "loaded" {
-					value.effective = validEffective(m.LoadedContextLength, value.maximum)
-				}
-				if value.maximum > 0 || value.effective > 0 {
-					out[m.ID] = value
-				}
-			}
-			return out
-		},
-		resident: func(ctx context.Context, h *Host) ([]string, error) {
-			d, err := list(ctx, h)
-			if err != nil {
-				return nil, err
-			}
-			var out []string
-			for _, m := range d {
-				if m.State == "loaded" {
-					out = append(out, m.ID)
-				}
-			}
-			return out, nil
-		}}
-}
-
-// ollamaPinned is how far ahead an Ollama expiry reads as a model kept
-// loaded with no time limit: keep_alive -1 reports an expiry centuries away.
-const ollamaPinned = 100 * 365 * 24 * time.Hour
-
-// ollamaResidents reads Ollama's /api/ps: each loaded model's name, its
-// size in memory and its expires_at, when Ollama unloads it if nothing uses
-// it. Ollama reports no card and no last use; a pinned model has no unload
-// time.
-func ollamaResidents(ctx context.Context, h *Host) ([]string, []ResidentModel, error) {
-	var d struct {
-		Models []struct {
-			Name      string    `json:"name"`
-			Size      int64     `json:"size"`
-			ExpiresAt time.Time `json:"expires_at"`
-		} `json:"models"`
-	}
-	if err := fetchContext(ctx, h.Base+"/api/ps", &d); err != nil {
-		return nil, nil, err
-	}
-	var names []string
-	var models []ResidentModel
-	for _, m := range d.Models {
-		names = append(names, m.Name)
-		model := ResidentModel{Model: m.Name, Bytes: max(m.Size, 0)}
-		if !m.ExpiresAt.IsZero() && time.Until(m.ExpiresAt) < ollamaPinned {
-			model.UnloadAt = m.ExpiresAt
-		}
-		models = append(models, model)
-	}
-	return names, models, nil
-}
-
-func Ollama(base string) *Host {
-	names := func(ctx context.Context, url string) ([]string, error) {
-		var d struct {
-			Models []struct {
-				Name string `json:"name"`
-			} `json:"models"`
-		}
-		if err := fetchContext(ctx, url, &d); err != nil {
-			return nil, err
-		}
-		var out []string
-		for _, m := range d.Models {
-			out = append(out, m.Name)
-		}
-		return out, nil
-	}
-	return &Host{Name: "ollama", Base: base, Chat: "/v1/chat/completions", windowAtLoad: true,
-		installed:      func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/tags") },
-		resident:       func(ctx context.Context, h *Host) ([]string, error) { return names(ctx, h.Base+"/api/ps") },
-		residentDetail: ollamaResidents,
-		modelMetadata:  ollamaModelMetadata,
-		// A generate request without a prompt loads the model with the
-		// options a chat completions request gets, and answers once loaded.
-		load: func(ctx context.Context, h *Host, name string) error {
-			var done struct {
-				Done bool `json:"done"`
-			}
-			return postContext(ctx, h.Base+"/api/generate", map[string]string{"model": name}, &done)
-		}}
-}
-
-// Wire kinds of local speech servers: a WAV upload answered with text at the
-// host's /inference path, and text answered with WAV at its /synthesize path.
-const WireWhisperInference, WirePiperHTTP = "whispercpp-inference", "piper-http"
-
-// WhisperCPP is one explicitly configured whisper.cpp server, built from
-// its host kind.
-func WhisperCPP(base string) *Host { return mustLocal("whispercpp", base) }
-
-// Piper is one explicitly configured official Piper HTTP server, built from
-// its host kind.
-func Piper(base string) *Host { return mustLocal("piper", base) }
-
-// ErrUnknownLocalKind is NewLocal's error for a kind the router builds no
 // host for, such as a kind an earlier release built.
 var ErrUnknownLocalKind = errors.New("inference: unknown local host kind")
 
@@ -807,30 +437,17 @@ func FoundryLocal(base string) *Host { return mustLocal("foundry-local", base) }
 // configured hosts to New.
 func Installed() []*Host { return nil }
 
-// Models wires: the vendor APIs a local host's model list, loaded models and
-// loads are read through, beside its inference wire (router.thrift
-// models_wires).
-const (
-	ModelsWireOllama   = "ollama-api"
-	ModelsWireLemonade = "lemonade-api-v1"
-	ModelsWireLMStudio = "lmstudio-rest-v0"
-)
-
 // hostFromKind builds a host of kind at base: its inference wire chooses how
 // requests go, and its models wire how its models are read.
 func hostFromKind(kind HostKind, base string) (*Host, error) {
 	base = strings.TrimRight(base, "/")
 	var h *Host
-	switch kind.ModelsWire {
-	case ModelsWireOllama:
-		h = Ollama(base)
-	case ModelsWireLemonade:
-		h = Lemonade(base)
-	case ModelsWireLMStudio:
-		h = LMStudio(base)
-	case "":
-	default:
-		return nil, fmt.Errorf("%w %q: models wire %q", ErrUnknownLocalKind, kind.Kind, kind.ModelsWire)
+	if kind.ModelsWire != "" {
+		build, ok := modelsWires[kind.ModelsWire]
+		if !ok {
+			return nil, fmt.Errorf("%w %q: models wire %q", ErrUnknownLocalKind, kind.Kind, kind.ModelsWire)
+		}
+		h = build(base)
 	}
 	switch kind.Wire {
 	case WireOpenAICompatible:
@@ -846,7 +463,7 @@ func hostFromKind(kind HostKind, base string) (*Host, error) {
 	case WireWhisperInference:
 		h = fixedModelHost(base, "whisper", ProfileTranscription, kind.Paths[ProfileTranscription])
 	case WirePiperHTTP:
-		h = fixedModelHost(base, "piper", ProfileSpeech, kind.Paths[ProfileSpeech])
+		h = fixedModelHost(base, piperModel, ProfileSpeech, kind.Paths[ProfileSpeech])
 	default:
 		return nil, fmt.Errorf("%w %q: wire %q", ErrUnknownLocalKind, kind.Kind, kind.Wire)
 	}
@@ -864,4 +481,15 @@ func fixedModelHost(base, model, profile, path string) *Host {
 	return &Host{Base: base, Chat: path, Profiles: []string{profile},
 		installed: func(context.Context, *Host) ([]string, error) { return []string{model}, nil },
 		resident:  func(context.Context, *Host) ([]string, error) { return []string{model}, nil }}
+}
+
+// IsPaired reports a host built from one of the person's pairings.
+func (h *Host) IsPaired() bool { return h != nil && h.Paired }
+
+// ReadsStoredText is StoredText, or known and absent when the host has none.
+func (h *Host) ReadsStoredText(wait context.Context) (reads, known bool) {
+	if h == nil || h.StoredText == nil {
+		return false, true
+	}
+	return h.StoredText(wait)
 }

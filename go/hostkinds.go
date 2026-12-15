@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -161,8 +162,13 @@ func hostKindLocked(kind string) (wire.HostKind, bool) {
 
 // DeclareHostKind records the kind an app's own declaration names, replacing
 // that app's earlier one. A core kind of the same name stays as core
-// defines it; ok is false then.
+// defines it; ok is false then. A models wire outside models_wires reads as
+// empty, with one log line.
 func DeclareHostKind(k wire.HostKind) (ok bool) {
+	if k.ModelsWire != "" && !slices.Contains(wire.ModelsWires, k.ModelsWire) {
+		slog.Info("router: declared models wire is not a published one; read as empty", "kind", k.Kind, "models_wire", k.ModelsWire)
+		k.ModelsWire = ""
+	}
 	hostKinds.Lock()
 	defer hostKinds.Unlock()
 	for _, c := range coreKinds() {

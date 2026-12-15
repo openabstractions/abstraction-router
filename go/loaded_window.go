@@ -3,12 +3,12 @@ package router
 import "context"
 
 // ReportsLoadedWindow reports whether h states the request window a loaded
-// model serves with (ROUTE-D8): Lemonade, Ollama and LM Studio.
+// model serves with: a host whose models wire reports it.
 func (h *Host) ReportsLoadedWindow() bool { return h != nil && (h.windowAtLoad || h.loadedWindow) }
 
 // LoadedWindow reads the request window h serves name with now, in tokens,
 // from the server itself (ROUTE-D8). On a server that can load a model
-// without a request (Ollama), a model whose window is unknown is loaded
+// without a request, a model whose window is unknown is loaded
 // first, as the request about to be sent would load it. It is 0 when the
 // window stays unknown and for a server that reports no loaded window.
 func LoadedWindow(ctx context.Context, h *Host, name string) int64 {

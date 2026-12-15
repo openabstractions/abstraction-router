@@ -1,5 +1,7 @@
 package router
 
+import "errors"
+
 // Refusal codes are stable protocol identifiers. Error text remains diagnostic.
 const (
 	CodeInternal         = "internal"
@@ -32,3 +34,8 @@ func (r Response) Err() error {
 	}
 	return &RemoteError{Code: r.Code, Message: r.Error}
 }
+
+// ErrListNotReady answers a model list read when no server of the roster has
+// answered by the reader's deadline. Its text names the servers still
+// answering.
+var ErrListNotReady = errors.New("router: the model list is not ready yet")

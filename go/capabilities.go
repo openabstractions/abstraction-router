@@ -38,10 +38,6 @@ const (
 	// ReasoningThinkingBudget sends an Anthropic thinking budget of
 	// Budgets[effort] tokens; none disables thinking.
 	ReasoningThinkingBudget = "thinking.budget_tokens"
-	// ReasoningLlamaCpp is a llama.cpp model with a thinking switch and no
-	// levels: chat_template_kwargs.enable_thinking false for none, true for
-	// every other effort, and reasoning_budget_tokens for a named budget.
-	ReasoningLlamaCpp = "llama.cpp"
 )
 
 // ReasoningControl is how one model takes chat@3 reasoning: catalogue or
@@ -53,12 +49,6 @@ type ReasoningControl struct {
 	Budgets map[string]int64
 	Default string
 }
-
-// Extension names a llama.cpp engine behind modelhost reads natively.
-const (
-	ExtensionLlamaCppEnableThinking  = "llama.cpp/enable_thinking"
-	ExtensionLlamaCppReasoningBudget = "llama.cpp/reasoning_budget"
-)
 
 var reasoningEfforts = []string{"none", "low", "medium", "high", "max", "on"}
 

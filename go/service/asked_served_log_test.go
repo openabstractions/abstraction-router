@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // A family request served by a sibling file returns both names in the

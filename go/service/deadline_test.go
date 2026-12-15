@@ -12,7 +12,7 @@ import (
 
 	identity "github.com/openabstractions/abstraction-identity"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // TestFreshPickHonoursCallDeadline (router P0-3): a hosted server whose
@@ -57,11 +57,11 @@ func TestFreshPickHonoursCallDeadline(t *testing.T) {
 	defer func() { cancel(); <-done }()
 
 	slow.Store(true)
-	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	c := client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 	callCtx, stop := context.WithTimeout(context.Background(), 3*time.Second)
 	defer stop()
 	start := time.Now()
-	_, err = client.NewWithTransport(listen.FrameClient{Endpoint: endpoint}).PickContext(callCtx, client.PickRequest{Model: "anthropic/claude-sonnet-5", Fresh: true})
+	_, err = client.NewRouterClient(listen.FrameClient{Endpoint: endpoint}).WithContext(callCtx).Pick(client.PickRequest{Model: "anthropic/claude-sonnet-5", Fresh: true})
 	took := time.Since(start)
 	if took > 4*time.Second {
 		t.Fatalf("fresh pick took %v, past the caller's 3 s deadline", took)

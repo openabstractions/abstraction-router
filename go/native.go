@@ -252,6 +252,19 @@ const residentReadBudget = 3 * time.Second
 // nothing.
 const EngineBindingCapability = "engine"
 
+// StoredTextCapability is the key a provider's endpoint description states,
+// with the value "1", on its chat@4 entry when its chat@4 service reads the
+// stored message lists, tool lists and part texts a request names from its
+// designated runtime's store. It states an ability and grants nothing: the
+// runtime admits each read for a running request it relayed to that provider.
+const StoredTextCapability = "stored_text"
+
+// ReadsStoredText reports whether described capabilities state
+// StoredTextCapability.
+func ReadsStoredText(capabilities map[string]string) bool {
+	return capabilities[StoredTextCapability] == "1"
+}
+
 // The keys that follow an engine's key, "engine.<id>.<fact>".
 const (
 	engineBindingFact       = "binding"

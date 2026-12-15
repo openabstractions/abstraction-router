@@ -146,7 +146,7 @@ func NewHosted(name, base, wire, credential string) *Host {
 	case WireReplicatePredictions:
 		h.Chat, h.Profiles = "/v1/predictions", []string{ProfileImage}
 		h.listing = func(context.Context, *Host, map[string]string) ([]string, error) {
-			return []string{"black-forest-labs/flux-schnell"}, nil
+			return []string{replicateListedModel}, nil
 		}
 	}
 	return h
@@ -225,14 +225,18 @@ func listIDsWithClient(ctx context.Context, address string, headers map[string]s
 }
 
 // listedModel is one entry of an OpenAI-compatible GET /models listing with
-// the optional metadata providers add: the context window (DeepSeek and Groq
-// context_window, OpenRouter context_length, vLLM max_model_len) and the
-// generated media (DeepSeek output_modalities).
+// the optional metadata providers add: the context window (context_window,
+// context_length, max_model_len, max_input_tokens,
+// max_context_length or inputTokenLimit), the output limit
+// (max_tokens or outputTokenLimit) and the generated media (output_modalities).
 type listedModel struct {
 	ID               string          `json:"id"`
+	MaxInputTokens   json.RawMessage `json:"max_input_tokens"`
 	ContextWindow    json.RawMessage `json:"context_window"`
 	ContextLength    json.RawMessage `json:"context_length"`
 	MaxModelLen      json.RawMessage `json:"max_model_len"`
+	MaxContextLength json.RawMessage `json:"max_context_length"`
+	InputTokenLimit  json.RawMessage `json:"inputTokenLimit"`
 	OutputModalities []string        `json:"output_modalities"`
 	InputModalities  []string        `json:"input_modalities"`
 	Architecture     *struct {
@@ -244,15 +248,19 @@ type listedModel struct {
 	// the top level, or OpenRouter's top_provider.max_completion_tokens.
 	MaxOutputTokens     json.RawMessage `json:"max_output_tokens"`
 	MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
+	MaxTokens           json.RawMessage `json:"max_tokens"`
+	OutputTokenLimit    json.RawMessage `json:"outputTokenLimit"`
 	TopProvider         *struct {
 		MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
 	} `json:"top_provider"`
+	// Pricing is the per-token prices the listing states, when it does.
+	Pricing *listedPricing `json:"pricing"`
 }
 
 // output is the output token limit the listing states for m, 0 when it
 // states none.
 func (m listedModel) output() int64 {
-	raws := []json.RawMessage{m.MaxOutputTokens, m.MaxCompletionTokens}
+	raws := []json.RawMessage{m.MaxOutputTokens, m.MaxCompletionTokens, m.MaxTokens, m.OutputTokenLimit}
 	if m.TopProvider != nil {
 		raws = append(raws, m.TopProvider.MaxCompletionTokens)
 	}
@@ -265,7 +273,7 @@ func (m listedModel) output() int64 {
 }
 
 func (m listedModel) context() int64 {
-	for _, raw := range []json.RawMessage{m.ContextWindow, m.ContextLength, m.MaxModelLen} {
+	for _, raw := range []json.RawMessage{m.ContextWindow, m.ContextLength, m.MaxModelLen, m.MaxInputTokens, m.MaxContextLength, m.InputTokenLimit} {
 		if n := positiveJSONInteger(raw); n > 0 {
 			return n
 		}
@@ -303,6 +311,7 @@ type listedMetadata struct {
 	contexts     map[string]modelContext
 	profiles     map[string][]string
 	capabilities map[string]*ModelCapabilities
+	rates        map[string]ListedRates
 }
 
 type listedMetadataKey struct{}
@@ -317,6 +326,12 @@ func (l *listedMetadata) note(m listedModel) {
 	if p := m.profiles(); p != nil {
 		l.profiles[m.ID] = p
 	}
+	if r, ok := m.rates(); ok {
+		if l.rates == nil {
+			l.rates = map[string]ListedRates{}
+		}
+		l.rates[m.ID] = r
+	}
 	if c := m.capabilities(); c != nil {
 		if l.capabilities == nil {
 			l.capabilities = map[string]*ModelCapabilities{}
@@ -326,8 +341,8 @@ func (l *listedMetadata) note(m listedModel) {
 }
 
 // hostedMetadata is what a hosted listing reported, completed from the
-// hosted catalogue: a provider's documented context window for each model
-// whose listing named none (architect ruling D(a), 2026-11-08). Profiles a
+// hosted catalogue: a provider's documented context window and output limit
+// for each model whose listing named none (architect ruling D(a), 2026-11-08). Profiles a
 // model reports are kept within the host's own.
 func hostedMetadata(h *Host, installed []string, listed *listedMetadata) (map[string]modelContext, map[string][]string) {
 	contexts, profiles := map[string]modelContext{}, map[string][]string{}
@@ -336,6 +351,11 @@ func hostedMetadata(h *Host, installed []string, listed *listedMetadata) (map[st
 		c := listed.contexts[name]
 		if c.maximum <= 0 {
 			c.maximum = max(fallback, 0)
+		}
+		if c.output <= 0 {
+			if m, ok := hostedcatalogue.ModelFor(h.Base, h.Wire, name); ok {
+				c.output = m.OutputTokens
+			}
 		}
 		if c.maximum > 0 || c.output > 0 {
 			contexts[name] = c

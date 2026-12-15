@@ -27,12 +27,10 @@ add_library(abstraction::router_client ALIAS abstraction_router_client)
 set_target_properties(abstraction_router_client PROPERTIES EXPORT_NAME router_client)
 target_compile_features(abstraction_router_client INTERFACE cxx_std_17)
 target_include_directories(abstraction_router_client INTERFACE
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(abstraction_router_client INTERFACE abstraction::facade_resolution abstraction::ipc)
 install(TARGETS abstraction_router_client EXPORT abstraction_routerTargets)
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY abstraction/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/abstraction)
 set(config_dir ${CMAKE_INSTALL_LIBDIR}/cmake/abstraction_router)
 install(EXPORT abstraction_routerTargets NAMESPACE abstraction:: DESTINATION ${config_dir})

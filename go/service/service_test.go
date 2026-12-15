@@ -4,7 +4,7 @@ import (
 	"errors"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstraction-router/go/internal/personfolders"
+	"github.com/openabstractions/abstraction-identity/testisolation/personfolders"
 	"os"
 	"path/filepath"
 	"strings"

@@ -1463,7 +1463,7 @@ func (v EndpointDescriptionOutcome) Known() bool {
 
 var Profiles = []string{"chat", "embed", "transcription", "speech", "image", "live", "video"}
 
-var ModelsWires = []string{"ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"}
+var ModelsWires = []string{"ollama-api"}
 
 var Verdicts = []string{"resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"}
 
@@ -1765,11 +1765,12 @@ type HostProbe struct {
 // over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
 // the router reads its model list, loaded models and context windows through
 // and asks it to load a model through: one of models_wires, or empty for the
-// inference wire's own model list with no loaded state. default_base is the
-// address its vendor documents. paths maps a profile to the request path that
-// profile is served at below the base. speech_formats are the audio formats its
-// speech path produces. probes are where its own records say where it listens,
-// in order; the first that yields an address wins.
+// inference wire's own model list with no loaded state; a server read another
+// way is reached through its package's provider. default_base is the address
+// its vendor documents. paths maps a profile to the request path that profile
+// is served at below the base. speech_formats are the audio formats its speech
+// path produces. probes are where its own records say where it listens, in
+// order; the first that yields an address wins.
 type HostKind struct {
 	Kind          string
 	Title         string
@@ -1783,7 +1784,8 @@ type HostKind struct {
 
 // The catalogue document host-kinds.json: the local server kinds the router
 // reaches by data. Core ships one from its installer; engine packages and
-// integrations add kinds through their declarations.
+// integrations add kinds through their declarations. A kind routes requests to
+// a server and grants nothing.
 type HostKinds struct {
 	Kinds []HostKind
 }
@@ -1846,7 +1848,10 @@ type OfferRequest struct {
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
 // the family's display name as in Family. output is the smallest output_length
-// across the counted aliases that state one, 0 when none does.
+// across the counted aliases that state one, 0 when none does. reasoning is the
+// reasoning controls every counted alias takes: the levels all of them have,
+// budget when all take one, and their shared default. Display data; it grants
+// nothing.
 type Offer struct {
 	Family        string
 	Names         []string
@@ -1857,6 +1862,7 @@ type Offer struct {
 	Unknown       []string
 	Title         string
 	Output        int64
+	Reasoning     *ReasoningSupport
 }
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -3710,6 +3716,14 @@ func encOffer(out []byte, v *Offer, depth int) []byte {
 		out = esc(out, "output")
 		out = append(out, ':', ' ')
 		out = num(out, v.Output)
+	}
+	if v.Reasoning != nil {
+		out = append(out, ',')
+		out = append(out, '\n')
+		out = pad(out, depth+1)
+		out = esc(out, "reasoning")
+		out = append(out, ':', ' ')
+		out = encReasoningSupport(out, v.Reasoning, depth+1)
 	}
 	out = append(out, '\n')
 	out = pad(out, depth)
@@ -8770,6 +8784,16 @@ func (r *reader) decodeOffer() (*Offer, error) {
 					return nil, err
 				}
 				v.Output = x
+			case "reasoning":
+				if seen&512 != 0 {
+					return nil, r.refuse("duplicate_field")
+				}
+				seen |= 512
+				x, err := r.decodeReasoningSupport()
+				if err != nil {
+					return nil, err
+				}
+				v.Reasoning = x
 			default:
 				if unknownKeys[key] {
 					return nil, r.refuse("duplicate_key")
@@ -12876,6 +12900,41 @@ func (c contextTransport) WriteFrame(frame []byte) error {
 	return t.WriteFrame(frame)
 }
 
+// withCallWait is t with its own time limit widened by wait, the time the
+// receiver may hold this call's reply: a transport offering WithCallWait, as
+// listen.FrameClient does, gains the wait; any other is unchanged, and the
+// caller's context deadline stays the whole budget.
+func withCallWait(t interface{}, wait time.Duration) interface{} {
+	if w, ok := t.(interface{ WithCallWait(time.Duration) any }); ok && wait > 0 {
+		return w.WithCallWait(wait)
+	}
+	return t
+}
+func (c contextTransport) WithCallWait(wait time.Duration) any {
+	return contextTransport{transport: withCallWait(c.transport, wait), ctx: c.ctx}
+}
+
+// ListRestart is a list helper's report of a gap after it gave items: the next
+// step reads the list again from its first item. Drop what this reading gave.
+type ListRestart struct{ Service, Method string }
+
+func (e *ListRestart) Error() string {
+	return e.Service + " " + e.Method + ": the list restarts after a gap"
+}
+
+// ListRefusal ends a list helper when a page answers Outcome, which is neither
+// the list's page word nor gap, or "stalled": a page whose next cursor is the
+// one just asked for, or a gap directly after a restart. Page is that page
+// record.
+type ListRefusal struct {
+	Service, Method, Outcome string
+	Page                     interface{}
+}
+
+func (e *ListRefusal) Error() string {
+	return e.Service + " " + e.Method + ": list refused: " + e.Outcome
+}
+
 type Router interface {
 	Modalities(cursor string, limit int64) (ModalityPage, error)
 	Models(fresh bool) (ModelsSnapshot, error)
@@ -12981,6 +13040,134 @@ func (c *RouterClient) Modalities(cursor string, limit int64) (result ModalityPa
 	}
 	result = decoded.Value
 	return
+}
+
+// ModalitiesPages gives every page of Modalities whole, in order, from the first page.
+// A gap before any page starts the list again silently. A gap after pages reports
+// ListRestart, and the next step gives the list again from its first page: drop
+// what this reading gave. Another outcome ends the list with ListRefusal, and a
+// call's error ends it unchanged. A page whose next cursor is the one just asked
+// for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+// The client's deadline and cancel apply; the helper adds no time and no limit.
+func (c *RouterClient) ModalitiesPages(limit int64) func(func(ModalityPage, error) bool) {
+	return func(_listYield func(ModalityPage, error) bool) {
+		var _listZero ModalityPage
+		_listCursor, _listHeld, _listRestarted := "", false, false
+		for {
+			_listPage, _listErr := c.Modalities(_listCursor, limit)
+			if _listErr != nil {
+				_listYield(_listZero, _listErr)
+				return
+			}
+			switch _listPage.Outcome.String() {
+			case "page":
+				_listRestarted = false
+			case "gap":
+				if _listRestarted {
+					_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: "stalled", Page: _listPage})
+					return
+				}
+				_listRestarted, _listCursor = true, ""
+				if _listHeld {
+					_listHeld = false
+					if !_listYield(_listZero, &ListRestart{Service: "abstraction.router/router@1", Method: "Modalities"}) {
+						return
+					}
+				}
+				continue
+			default:
+				_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: _listPage.Outcome.String(), Page: _listPage})
+				return
+			}
+			_listHeld = true
+			if !_listYield(_listPage, nil) || _listPage.Complete || _listPage.Next == "" {
+				return
+			}
+			if _listPage.Next == _listCursor {
+				_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: "stalled", Page: _listPage})
+				return
+			}
+			_listCursor = _listPage.Next
+		}
+	}
+}
+
+// ModalitiesItems gives the items of every page of Modalities in order, from the first page.
+// It holds one page. A gap before any item starts the list again silently.
+// A gap after items reports ListRestart, and the next step gives the list again
+// from its first item: drop what this reading gave. Another outcome ends the list
+// with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+// is the one just asked for, or a gap directly after a restart, ends it with
+// ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+// no time and no limit.
+func (c *RouterClient) ModalitiesItems(limit int64) func(func(string, error) bool) {
+	return func(_listYield func(string, error) bool) {
+		var _listZero string
+		_listCursor, _listHeld, _listRestarted := "", false, false
+		for {
+			_listPage, _listErr := c.Modalities(_listCursor, limit)
+			if _listErr != nil {
+				_listYield(_listZero, _listErr)
+				return
+			}
+			switch _listPage.Outcome.String() {
+			case "page":
+				_listRestarted = false
+			case "gap":
+				if _listRestarted {
+					_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: "stalled", Page: _listPage})
+					return
+				}
+				_listRestarted, _listCursor = true, ""
+				if _listHeld {
+					_listHeld = false
+					if !_listYield(_listZero, &ListRestart{Service: "abstraction.router/router@1", Method: "Modalities"}) {
+						return
+					}
+				}
+				continue
+			default:
+				_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: _listPage.Outcome.String(), Page: _listPage})
+				return
+			}
+			for _, _listItem := range _listPage.Modalities {
+				_listHeld = true
+				if !_listYield(_listItem, nil) {
+					return
+				}
+			}
+			if _listPage.Complete || _listPage.Next == "" {
+				return
+			}
+			if _listPage.Next == _listCursor {
+				_listYield(_listZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "Modalities", Outcome: "stalled", Page: _listPage})
+				return
+			}
+			_listCursor = _listPage.Next
+		}
+	}
+}
+
+// ModalitiesAll returns every item of one complete reading of Modalities. A gap discards
+// what it read and starts again.
+func (c *RouterClient) ModalitiesAll(limit int64) ([]string, error) {
+	_listOut, _listErr := []string{}, error(nil)
+	c.ModalitiesItems(limit)(func(_listItem string, err error) bool {
+		if _, restart := err.(*ListRestart); restart {
+			_listOut = []string{}
+			return true
+		}
+		if err != nil {
+			_listErr = err
+			return false
+		}
+		_listOut = append(_listOut, _listItem)
+		return true
+	})
+	if _listErr != nil {
+		return nil, _listErr
+	}
+	return _listOut, nil
 }
 func (c *RouterClient) Models(fresh bool) (result ModelsSnapshot, err error) {
 	defer func() {
@@ -13167,7 +13354,7 @@ func (c *RouterClient) ObserveOffer(request OfferRequest, cursor string, waitMs 
 		return
 	}
 	var response []byte
-	response, err = exchangeTimed(c.transport, frame, v)
+	response, err = exchangeTimed(withCallWait(c.transport, time.Duration(args.WaitMs)*time.Millisecond), frame, v)
 	if err != nil {
 		return
 	}
@@ -13209,7 +13396,7 @@ func (c *RouterClient) ObserveHosts(after string, waitMs int64) (result HostsObs
 		return
 	}
 	var response []byte
-	response, err = exchangeTimed(c.transport, frame, v)
+	response, err = exchangeTimed(withCallWait(c.transport, time.Duration(args.WaitMs)*time.Millisecond), frame, v)
 	if err != nil {
 		return
 	}
@@ -13235,8 +13422,14 @@ func (c *RouterClient) ObserveHosts(after string, waitMs int64) (result HostsObs
 	return
 }
 
-// ObserveHostsPages yields one bounded observation per request. A later range resumes
-// at the last successful cursor after an error; no call is retried inside a request.
+// ObserveHostsPages gives every answer of ObserveHosts that is changed or unchanged, and asks again from its
+// cursor. After gap it asks again from an empty cursor, a fresh snapshot; when it gave
+// answers since the last fresh snapshot it reports ListRestart first: drop them.
+// A gap directly after a fresh snapshot ends it with ListRefusal "stalled".
+// Another outcome ends it with ListRefusal. A call's error comes back unchanged,
+// and the next step asks again from the last answer's cursor; no call is retried
+// inside a step. The client's deadline and cancel apply; the helper adds no time
+// and no limit.
 func (c *RouterClient) ObserveHostsPages(after string, waitMs int64) func(func(HostsObservation, error) bool) {
 	return func(_observeYield func(HostsObservation, error) bool) {
 		if waitMs < 0 || waitMs > 30000 {
@@ -13244,12 +13437,38 @@ func (c *RouterClient) ObserveHostsPages(after string, waitMs int64) func(func(H
 			_observeYield(_observePage, &ServiceError{Code: "invalid_request", Message: "observe wait_ms is 0..30000"})
 			return
 		}
+		var _observeZero HostsObservation
+		_observeHeld, _observeRestarted := false, false
+		_, _ = _observeHeld, _observeRestarted
 		for {
 			_observePage, _observeErr := c.ObserveHosts(after, waitMs)
-			if _observeErr == nil {
-				after = _observePage.Next
+			if _observeErr != nil {
+				_observeYield(_observePage, _observeErr)
+				return
 			}
-			if !_observeYield(_observePage, _observeErr) || _observeErr != nil {
+			switch _observePage.Outcome.String() {
+			case "changed", "unchanged":
+				_observeRestarted = false
+			case "gap":
+				if _observeRestarted {
+					_observeYield(_observeZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "ObserveHosts", Outcome: "stalled", Page: _observePage})
+					return
+				}
+				_observeRestarted, after = true, ""
+				if _observeHeld {
+					_observeHeld = false
+					if !_observeYield(_observeZero, &ListRestart{Service: "abstraction.router/router@1", Method: "ObserveHosts"}) {
+						return
+					}
+				}
+				continue
+			default:
+				_observeYield(_observeZero, &ListRefusal{Service: "abstraction.router/router@1", Method: "ObserveHosts", Outcome: _observePage.Outcome.String(), Page: _observePage})
+				return
+			}
+			_observeHeld = true
+			after = _observePage.Next
+			if !_observeYield(_observePage, nil) {
 				return
 			}
 		}
@@ -13284,7 +13503,7 @@ func (d *RouterDispatcher) ServiceContract() string { return "abstraction.router
 
 // DescribeServiceDefinitionHash is gen --hash over the canonical service definition.
 func (d *RouterDispatcher) DescribeServiceDefinitionHash() string {
-	return "sha256:3531a048c794ad6dbaf6a58be8413fe46cd5ed9e1316dcd81fa70e83c43f81fd"
+	return "sha256:a73955c4a445f1cb24f08f9edb1ed935a59fcc74484ff793072673de7bff84b8"
 }
 func (d *RouterDispatcher) WriteFrame(frame []byte) error {
 	v, err := servicePayload(frame)

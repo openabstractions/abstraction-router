@@ -12,12 +12,12 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // serveRouter serves r on a fresh endpoint until the test ends and returns a
 // client bound to it. install configures the host before Serve.
-func serveRouter(t *testing.T, r *router.Router, install func(*Host) error) *client.Client {
+func serveRouter(t *testing.T, r *router.Router, install func(*Host) error) *client.RouterClient {
 	t.Helper()
 	if err := identity.CanEver(router.Bound); err != nil {
 		t.Skip(err)
@@ -37,7 +37,7 @@ func serveRouter(t *testing.T, r *router.Router, install func(*Host) error) *cli
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 }
 
 func unavailable(t *testing.T, op string, err error) {

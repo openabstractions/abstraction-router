@@ -1,0 +1,25 @@
+# Published alias roots of this Go client (contract.go), one per line: alias
+# name, tab, generated import path and type. The generator keeps every alias
+# listed here, with its constants, Values and Parse functions: the names
+# v0.9.0 and later published (idl/gen --go-client-alias-roots). Only a row
+# in idl/compat_removed.tsv removes one.
+Alias	github.com/openabstractions/abstraction-router/go/abstraction/router.Alias
+Ask	github.com/openabstractions/abstraction-router/go/abstraction/router.Ask
+AvailabilityCause	github.com/openabstractions/abstraction-router/go/abstraction/router.AvailabilityCause
+Caller	github.com/openabstractions/abstraction-router/go/abstraction/router.Caller
+Component	github.com/openabstractions/abstraction-router/go/abstraction/router.Component
+ContextSource	github.com/openabstractions/abstraction-router/go/abstraction/router.ContextSource
+Decision	github.com/openabstractions/abstraction-router/go/abstraction/router.Decision
+Family	github.com/openabstractions/abstraction-router/go/abstraction/router.Family
+HostState	github.com/openabstractions/abstraction-router/go/abstraction/router.HostState
+ModalityOutcome	github.com/openabstractions/abstraction-router/go/abstraction/router.ModalityOutcome
+ModelCapabilities	github.com/openabstractions/abstraction-router/go/abstraction/router.ModelCapabilities
+Observation	github.com/openabstractions/abstraction-router/go/abstraction/router.Observation
+Offer	github.com/openabstractions/abstraction-router/go/abstraction/router.Offer
+OfferOutcome	github.com/openabstractions/abstraction-router/go/abstraction/router.OfferOutcome
+Placement	github.com/openabstractions/abstraction-router/go/abstraction/router.Placement
+ReasoningEffort	github.com/openabstractions/abstraction-router/go/abstraction/router.ReasoningEffort
+ReasoningSupport	github.com/openabstractions/abstraction-router/go/abstraction/router.ReasoningSupport
+ResidentModel	github.com/openabstractions/abstraction-router/go/abstraction/router.ResidentModel
+ServiceErrorCode	github.com/openabstractions/abstraction-router/go/abstraction/router.ServiceErrorCode
+Voice	github.com/openabstractions/abstraction-router/go/abstraction/router.Voice

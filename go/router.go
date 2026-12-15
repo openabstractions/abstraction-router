@@ -86,6 +86,9 @@ type Router struct {
 
 	// surveyClient is immutable after construction and applies only to this
 	// router's local host reads. Nil retains the ordinary shared client.
+	// listedRates holds the per-token prices hosted listings stated.
+	listedRates listedRateBook
+
 	surveyClient  *http.Client
 	hostsMu       sync.Mutex
 	hosts         []*Host
@@ -134,6 +137,9 @@ type Router struct {
 	observers offerObservers
 	// hostsObservers are ObserveHosts' gate and epoch (observe_hosts.go).
 	hostsObservers hostsObservers
+	// lateLogged names the servers whose first late reading was logged.
+	// Guarded by mu.
+	lateLogged map[string]bool
 	// self reports a local server base address this router's own runtime
 	// answers at (SetSelf); nil when it answers at none.
 	self atomic.Pointer[func(base string) bool]
@@ -346,7 +352,8 @@ func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint3
 		}
 	}
 	s := HostState{Host: h.Name, Base: h.Base, Servable: h.Servable(), Hosted: h.Hosted, Wire: h.Wire, Credential: h.Credential, DeclaredBy: h.DeclaredBy,
-		Profiles: h.HostProfiles(), Domain: h.Domain, Engines: h.Engines}
+		Profiles: h.HostProfiles(), Domain: h.Domain, Engines: h.Engines, Paired: h.IsPaired(),
+		ListPending: h.ListPending != nil && h.ListPending()}
 	if h.Hosted {
 		if why := h.UnavailableReasonContext(ctx); why != "" {
 			s.Servable, s.Why, s.AvailabilityCause = false, why, AvailabilityConfiguration
@@ -366,6 +373,7 @@ func (r *Router) readHost(ctx context.Context, h *Host, sourceRead *atomic.Uint3
 		// A provider's listing carries the context window and media it
 		// reports for each model, completed from the hosted catalogue.
 		out.contexts, out.profiles = hostedMetadata(h, installed, listed)
+		r.listedRates.note(h.Name, listed.rates, time.Now())
 		out.capabilities = surveyedCapabilities(h, installed, h.reportedCapabilities(ctx, installed), listed.capabilities)
 		// A remote runtime's listing carries the context its own
 		// router reports for each name (remote.go).
@@ -534,12 +542,32 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 	if onSourceRead != nil {
 		sourceReads = make([]uint32, len(hosts))
 	}
+	work := make([]*hostSurveyWork, len(hosts))
 	readCtx, cancel := ctx, func() {}
+	hostCtx := ctx
 	if flight.demand {
 		readCtx, cancel = context.WithDeadline(ctx, flight.readDeadline)
+		// A reader's deadline ends its wait, and the host reads go on
+		// within the survey's own bound, so a late reading can commit.
+		var cancelHosts context.CancelFunc
+		hostCtx, cancelHosts = context.WithDeadline(context.WithoutCancel(ctx), flight.started.Add(freshSurveyBound))
+		stop := func() bool { return false }
+		if flight.scope != nil {
+			stop = context.AfterFunc(flight.scope, cancelHosts)
+		}
+		defer func() {
+			go func() {
+				for _, w := range work {
+					if w != nil {
+						<-w.done
+					}
+				}
+				stop()
+				cancelHosts()
+			}()
+		}()
 	}
 	defer cancel()
-	work := make([]*hostSurveyWork, len(hosts))
 	started := make([]bool, len(hosts))
 	readAt := make([]time.Time, len(hosts))
 	for i, h := range hosts {
@@ -547,7 +575,7 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 			reads[i] = flight.previous[i].read
 			continue
 		}
-		work[i], started[i] = r.startHostSurvey(readCtx, h, flight, onSourceRead != nil)
+		work[i], started[i] = r.startHostSurvey(hostCtx, h, flight, onSourceRead != nil)
 		late[i] = work[i] == nil
 		if flight.remote && late[i] && h.remote != nil && readCtx.Err() == nil {
 			return errPeerSurveyInProgress
@@ -557,17 +585,24 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 		if candidate == nil {
 			continue
 		}
+		waitCtx, cancelWait := readCtx, func() {}
+		if flight.demand && (hosts[i].IsPaired() || hosts[i].Hosted) {
+			// A server on another computer holds the list back for at
+			// most the bound of one call to one provider.
+			waitCtx, cancelWait = context.WithDeadline(readCtx, flight.started.Add(residentReadBudget))
+		}
 		ready := false
 		select {
 		case <-candidate.done:
 			ready = true
-		case <-readCtx.Done():
+		case <-waitCtx.Done():
 			select {
 			case <-candidate.done:
 				ready = true
 			default:
 			}
 		}
+		cancelWait()
 		late[i] = !ready || !candidate.complete
 		if !late[i] {
 			reads[i], readAt[i] = candidate.read, candidate.started
@@ -579,19 +614,25 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 	if err := flight.contextErr(ctx); err != nil {
 		return err
 	}
-	// A demand read that observed nothing of a host, for example because
-	// another owner's read of it was in flight, has no reading to publish.
-	// It leaves the committed snapshot in place instead of replacing that
-	// host's reading with an outage nobody saw.
-	unobserved := false
+	// A late server with an earlier reading keeps it. A late server with no
+	// reading stands as an outage, and the servers that answered are
+	// committed. A read in which no server answered leaves the committed
+	// snapshot in place.
+	unobserved := len(hosts) != 0
+	var unanswered []string
 	for i, h := range hosts {
+		if late[i] && flight.previous[i].read.state.Host == "" {
+			unanswered = append(unanswered, h.Name)
+		} else {
+			unobserved = false
+		}
 		if late[i] {
 			flight.readIncomplete = true
 			reads[i] = flight.previous[i].read
 			if reads[i].state.Host == "" {
-				unobserved = true
-				reads[i].state = HostState{Host: h.Name, Base: h.Base, Wire: h.Wire, Hosted: h.Hosted,
-					DeclaredBy: h.DeclaredBy, Why: context.DeadlineExceeded.Error()}
+				reads[i].state = HostState{Host: h.Name, Base: h.Base, Wire: h.Wire, Hosted: h.Hosted, Paired: h.IsPaired(),
+					ListPending: h.ListPending != nil && h.ListPending(),
+					DeclaredBy:  h.DeclaredBy, Why: context.DeadlineExceeded.Error(), AvailabilityCause: AvailabilityTransportUnavailable}
 			}
 		}
 		at := readAt[i]
@@ -712,7 +753,7 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 			if pick[fam] == nil {
 				pick[fam] = map[string]string{}
 			}
-			// A host carries several builds of one family — llama.cpp, an MTP
+			// A host carries several builds of one family — a plain file, an MTP
 			// variant, an NPU recipe. A build it already holds wins, because
 			// loading a second build of a model the host has in memory is the
 			// waste this exists to stop; otherwise the host's own order decides.
@@ -816,6 +857,15 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 		}
 		r.snapGen = gen
 		hostsChanged = r.hostsCommitted(r.snap)
+		for _, name := range unanswered {
+			if !r.lateLogged[name] {
+				if r.lateLogged == nil {
+					r.lateLogged = map[string]bool{}
+				}
+				r.lateLogged[name] = true
+				slog.Info("router listed the servers that answered; a server has not answered yet", "host", name)
+			}
+		}
 		for i, h := range hosts {
 			if late[i] {
 				if started[i] {
@@ -840,6 +890,13 @@ func (r *Router) survey(ctx context.Context, flight *surveyFlight, onSourceRead 
 	r.mu.Unlock()
 	if committed {
 		r.renew()
+	}
+	if flight.demand && (committed || unobserved) {
+		for i, h := range hosts {
+			if late[i] && work[i] != nil {
+				go r.commitLateReading(context.WithoutCancel(ctx), h, work[i], flight)
+			}
+		}
 	}
 	if stale {
 		// The newer roster's survey is shared by every reader, so it runs
@@ -1132,8 +1189,39 @@ func (r *Router) latest(ctx context.Context, fresh bool, model string) (snapshot
 		if fresh {
 			return s, err
 		}
+		if committed == 0 && len(r.Hosts()) != 0 {
+			names := make([]string, 0, len(r.Hosts()))
+			for _, h := range r.Hosts() {
+				names = append(names, h.Name)
+			}
+			return snapshot{}, fmt.Errorf("%w; still answering: %s", ErrListNotReady, strings.Join(names, ", "))
+		}
 		return s, nil
 	}
+}
+
+// commitLateReading commits a server's reading that arrived after its
+// readers left, within the survey's bound. A newer reading of that server
+// stays: the reading is recorded under its survey's start number and a
+// newer one refuses it.
+func (r *Router) commitLateReading(base context.Context, h *Host, work *hostSurveyWork, flight *surveyFlight) {
+	if !work.claimLate() {
+		return
+	}
+	<-work.done
+	if !work.complete {
+		return
+	}
+	r.mu.Lock()
+	current := flight.hostsGen == r.hostsGen
+	r.mu.Unlock()
+	if !current || !r.cadence.record(h, work.read, flight.gen, flight.hostsGen, work.started) {
+		return
+	}
+	if flight.scope == nil {
+		base = context.WithValue(base, r, r)
+	}
+	_, _ = r.joinSurvey(base, false)
 }
 
 func (r *Router) committedSnapshot() snapshot {
@@ -1410,9 +1498,8 @@ func (s snapshot) listsRequestedModel(model string) bool {
 
 // bareFamily reports whether a name says its family and nothing more: after
 // its publisher, it reads as the family once separators are made one. A
-// llama.cpp file-derived name such as "Qwen3.6-35B-A3B-MTP-GGUF" carries a
-// build and packaging beyond "qwen3.6-35b-a3b"; "qwen/qwen3.6-35b-a3b" and
-// "qwen3:8b" carry none.
+// file-derived name such as "Tiny-7B-MTP-GGUF" carries a build and packaging
+// beyond "tiny-7b"; "acme/tiny-7b" and "tiny:7b" carry none.
 func bareFamily(name string) bool {
 	return spelling(name) == identity.Family(name)
 }

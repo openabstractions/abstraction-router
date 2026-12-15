@@ -138,15 +138,15 @@ func (c *cadence) backingOff(h *Host, now time.Time) bool {
 
 // record keeps read as h's last unless a later survey already recorded one
 // or the survey started under an earlier host list.
-func (c *cadence) record(h *Host, read hostRead, gen, hostsGen uint64, at time.Time) {
+func (c *cadence) record(h *Host, read hostRead, gen, hostsGen uint64, at time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if hostsGen < c.hostsGen {
-		return
+		return false
 	}
 	last, ok := c.reads[h.Name]
 	if ok && last.gen > gen {
-		return
+		return false
 	}
 	failures := 0
 	if h.Hosted && !read.state.Up {
@@ -156,6 +156,7 @@ func (c *cadence) record(h *Host, read hostRead, gen, hostsGen uint64, at time.T
 		c.reads = map[string]cachedRead{}
 	}
 	c.reads[h.Name] = cachedRead{gen: gen, read: read, at: at, readAt: at, failures: failures}
+	return true
 }
 
 // noteLate advances hosted backoff without making a prior observation newer.
@@ -214,7 +215,11 @@ type hostSurveyWork struct {
 	read     hostRead
 	source   uint32
 	complete bool
+	late     atomic.Bool
 }
+
+// claimLate reports whether the caller is the first to commit this read late.
+func (w *hostSurveyWork) claimLate() bool { return w.late.CompareAndSwap(false, true) }
 
 // hostReadKey requires Router.mu. A credential change for another host does
 // not create a new worker allowance for this source. Each owner lifetime

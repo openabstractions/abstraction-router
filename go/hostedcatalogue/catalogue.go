@@ -66,6 +66,9 @@ type Model struct {
 	ToolsParallel *bool      `json:"tools_parallel,omitempty"`
 	Reasoning     *Reasoning `json:"reasoning,omitempty"`
 	Extensions    []string   `json:"extensions,omitempty"`
+	// OutputTokens is the largest answer in tokens the provider documents
+	// for one request; 0 when it documents none.
+	OutputTokens int64 `json:"output_tokens,omitempty"`
 }
 
 // Reasoning is how a hosted model takes abstraction.inference/chat@3
@@ -109,6 +112,9 @@ func ModelFor(base, api, model string) (Model, bool) {
 }
 
 func validModel(api string, m Model) bool {
+	if m.OutputTokens < 0 || m.OutputTokens > 1<<30 {
+		return false
+	}
 	for _, list := range [][]string{m.Input, m.Output} {
 		for i, modality := range list {
 			if !slices.Contains(modalities, modality) || slices.Contains(list[:i], modality) {

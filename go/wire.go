@@ -108,6 +108,9 @@ type Offer struct {
 	// Output is the smallest OutputLength across the counted aliases that
 	// state one, 0 when none does.
 	Output int64 `json:"output,omitempty"`
+	// Reasoning is the reasoning controls every counted alias takes, nil
+	// when one of them states none.
+	Reasoning *ReasoningSupport `json:"reasoning,omitempty"`
 }
 
 // Placements an offer request names.
@@ -223,6 +226,12 @@ type HostState struct {
 	Domain            string            `json:"domain,omitempty"`
 	AvailabilityCause AvailabilityCause `json:"availability_cause,omitempty"`
 	Engines           []Engine          `json:"engines,omitempty"`
+	// Paired is this runtime's own reading that the row is one of the
+	// person's paired computers. It is never sent.
+	Paired bool `json:"-"`
+	// ListPending is the host's own reading that its model list is still
+	// coming (Host.ListPending). It is never sent.
+	ListPending bool `json:"-"`
 	// Residents details each resident model its host reports facts for
 	// (router.thrift ResidentModel); nil when the host reports none.
 	Residents []ResidentModel `json:"residents,omitempty"`
@@ -275,8 +284,8 @@ const (
 // residency.go says where these rows come from.
 //
 // The row is per program rather than per host, which is as fine as this
-// machine can attribute the memory and finer than a host can: Lemonade spawns
-// one llama-server child per model, so a host's own number is neither the
+// machine can attribute the memory and finer than a host can: a host may spawn
+// one engine child per model, so a host's own number is neither the
 // model's nor the host's. One program with two processes holding the card is
 // two rows.
 type Holder struct {
@@ -322,4 +331,17 @@ type Decision struct {
 	Withheld    []string  `json:"withheld,omitempty"`
 	Loads       int       `json:"loads"`
 	Why         string    `json:"why"`
+}
+
+// EveryLocalListing reports whether each host on this computer or a paired
+// one in states has a current model list or none coming. A host with no
+// list whose engine is starting, being checked or updating makes it false;
+// a host that is off, failed or asleep counts as listing nothing.
+func EveryLocalListing(states []HostState) bool {
+	for _, state := range states {
+		if !state.Hosted && !state.Up && state.Installed == 0 && state.ListPending {
+			return false
+		}
+	}
+	return true
 }

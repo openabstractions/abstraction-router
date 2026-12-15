@@ -418,7 +418,7 @@ pub mod service_error_code {
 
 pub const PROFILES: [&str; 7] = ["chat", "embed", "transcription", "speech", "image", "live", "video"];
 
-pub const MODELS_WIRES: [&str; 3] = ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
+pub const MODELS_WIRES: [&str; 1] = ["ollama-api"];
 
 pub const VERDICTS: [&str; 8] = ["resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"];
 
@@ -740,11 +740,12 @@ pub struct HostProbe {
 /// over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
 /// the router reads its model list, loaded models and context windows through
 /// and asks it to load a model through: one of models_wires, or empty for the
-/// inference wire's own model list with no loaded state. default_base is the
-/// address its vendor documents. paths maps a profile to the request path that
-/// profile is served at below the base. speech_formats are the audio formats
-/// its speech path produces. probes are where its own records say where it
-/// listens, in order; the first that yields an address wins.
+/// inference wire's own model list with no loaded state; a server read another
+/// way is reached through its package's provider. default_base is the address
+/// its vendor documents. paths maps a profile to the request path that profile
+/// is served at below the base. speech_formats are the audio formats its speech
+/// path produces. probes are where its own records say where it listens, in
+/// order; the first that yields an address wins.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostKind {
     pub kind: ::std::string::String,
@@ -759,7 +760,8 @@ pub struct HostKind {
 
 /// The catalogue document host-kinds.json: the local server kinds the router
 /// reaches by data. Core ships one from its installer; engine packages and
-/// integrations add kinds through their declarations.
+/// integrations add kinds through their declarations. A kind routes requests to
+/// a server and grants nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HostKinds {
     pub kinds: ::std::vec::Vec<HostKind>,
@@ -830,7 +832,9 @@ pub struct OfferRequest {
 /// the aliases whose server reported no usable request limit, as
 /// <server>/<name>. title is the family's display name as in Family. output is
 /// the smallest output_length across the counted aliases that state one, 0 when
-/// none does.
+/// none does. reasoning is the reasoning controls every counted alias takes:
+/// the levels all of them have, budget when all take one, and their shared
+/// default. Display data; it grants nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Offer {
     pub family: ::std::string::String,
@@ -842,6 +846,7 @@ pub struct Offer {
     pub unknown: ::std::vec::Vec<::std::string::String>,
     pub title: ::std::string::String,
     pub output: i64,
+    pub reasoning: ::std::option::Option<ReasoningSupport>,
 }
 
 /// Exactly offered carries observation and offers. Every refusal carries an
@@ -2456,6 +2461,14 @@ fn enc_offer(out: &mut ::std::vec::Vec<u8>, v: &Offer, depth: i32) {
         esc(out, "output");
         out.extend_from_slice(b": ");
         num(out, v.output);
+    }
+    if let Some(value) = &v.reasoning {
+        out.push(b',');
+        out.push(b'\n');
+        pad(out, depth + 1);
+        esc(out, "reasoning");
+        out.extend_from_slice(b": ");
+        enc_reasoning_support(out, value, depth + 1);
     }
     out.push(b'\n');
     pad(out, depth);
@@ -5946,6 +5959,7 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
     let mut field_unknown: ::std::vec::Vec<::std::string::String> = ::std::default::Default::default();
     let mut field_title: ::std::string::String = ::std::default::Default::default();
     let mut field_output: i64 = ::std::default::Default::default();
+    let mut field_reasoning: ::std::option::Option<ReasoningSupport> = None;
     let mut unknown_keys: ::std::collections::BTreeMap<::std::string::String, bool> = ::std::collections::BTreeMap::new();
     let mut seen: u32 = 0;
     r.skip_ws();
@@ -6026,6 +6040,13 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
                     seen |= 256;
                     field_output = r.integer(i64::MIN, i64::MAX)?;
                 }
+                "reasoning" => {
+                    if seen & 512 != 0 {
+                        return r.refuse("duplicate_field");
+                    }
+                    seen |= 512;
+                    field_reasoning = Some(decode_reasoning_support(r)?);
+                }
                 _ => {
                     if unknown_keys.insert(key, true).is_some() { return r.refuse("duplicate_key"); }
                     r.skip_value()?;
@@ -6059,6 +6080,7 @@ fn decode_offer(r: &mut Reader) -> ::std::result::Result<Offer, Refusal> {
         unknown: field_unknown,
         title: field_title,
         output: field_output,
+        reasoning: field_reasoning,
     })
 }
 
@@ -8479,17 +8501,65 @@ fn service_encode<T>(value: &T, check: fn(&T) -> ::std::result::Result<(), Refus
     Ok(data)
 }
 
-fn service_exchange_timed<T: FrameTransport>(transport: &T, mut request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+/// How a generated list helper stops or starts again.
+#[derive(Debug)]
+pub enum ListError<E, P> {
+    /// A gap after items were given: the next step reads the list again from
+    /// its first item. Drop what this reading gave.
+    Restarted,
+    /// A page answered this outcome, which is neither the list's page word nor
+    /// gap, or "stalled": a page whose next cursor is the one just asked for,
+    /// or a gap directly after a restart. The list ends; the page is the
+    /// refusing record.
+    Refused(&'static str, Box<P>),
+    /// The call failed. The list ends.
+    Call(E),
+}
+
+/// identity's ipc_client_max_frame: no client binding sends a larger request in
+/// one frame, and a request in parts never carries timeout_ms.
+const SERVICE_CLIENT_MAX_FRAME: usize = 2097152;
+
+fn service_exchange_timed<T: FrameTransport>(transport: &T, request: OAServiceFrame) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
+    // One encoded request is the frame that is sent; its arguments go once it is.
+    let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
+    drop(request);
+    // The closed, depth-zero envelope writes timeout_ms last, in place of the
+    // closing LF and }. A small request shows those bytes up to the value.
+    let probe = |timeout_ms: ::std::option::Option<i64>| {
+        let request = OAServiceFrame { version: 1, service: "a.b/c@1".into(), method: "M".into(), arguments: b"{}".to_vec(), timeout_ms };
+        service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame)
+    };
+    let plain = probe(None).map_err(CallError::Refusal)?;
+    let timed = probe(Some(0)).map_err(CallError::Refusal)?;
+    let malformed = || CallError::Refusal(Refusal { word: "malformed", offset: frame.len() });
+    let cut = plain.len().checked_sub(2).ok_or_else(malformed)?;
+    if !plain.ends_with(b"\n}") || !frame.ends_with(b"\n}") || !timed.starts_with(&plain[..cut]) || !timed.ends_with(b"\"timeout_ms\": 0\n}") {
+        return Err(malformed());
+    }
+    let (insert, tail) = (&timed[cut..timed.len() - 3], &timed[timed.len() - 2..]);
+    // A transport that reads timeout_ms gets the timed form only for a request
+    // that fits one frame.
+    if frame.len() + insert.len() + 10 > SERVICE_CLIENT_MAX_FRAME {
+        return transport.exchange_frame(&frame).map_err(CallError::Transport);
+    }
+    let mut head = ::std::vec::Vec::with_capacity(frame.len() - 2 + insert.len());
+    head.extend_from_slice(&frame[..frame.len() - 2]);
+    head.extend_from_slice(insert);
+    transport.exchange_frame_timed(&frame, &head, tail).map_err(CallError::Transport)
+}
+
+// A call whose receiver may hold the reply for wait_ms, the wait it declares:
+// a transport with a per-call time limit widens it by wait_ms.
+fn service_exchange_waiting<T: FrameTransport>(transport: &T, mut request: OAServiceFrame, wait_ms: u64) -> ::std::result::Result<::std::vec::Vec<u8>, CallError<T::Error>> {
     let frame = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
     request.timeout_ms = Some(0);
     let timed = service_encode(&request, service_check_oa_service_frame, enc_oa_service_frame, decode_oa_service_frame).map_err(CallError::Refusal)?;
-    // The closed, depth-zero envelope writes timeout_ms last. Anchor the
-    // split after the arguments, which can contain opaque JSON.
     let prefix = timed.strip_suffix(b"\"timeout_ms\": 0\n}").ok_or_else(|| {
         CallError::Refusal(Refusal { word: "malformed", offset: timed.len() })
     })?;
     let value = prefix.len() + b"\"timeout_ms\": ".len();
-    transport.exchange_frame_timed(&frame, &timed[..value], &timed[value + 1..]).map_err(CallError::Transport)
+    transport.exchange_frame_waiting(&frame, &timed[..value], &timed[value + 1..], wait_ms).map_err(CallError::Transport)
 }
 
 /// Read existing model hosts and choose where a caller may ask. Decisions do
@@ -8670,7 +8740,7 @@ impl<T: FrameTransport> Router for RouterClient<T> {
         let args = OARouterObserveOfferArguments { request, cursor, wait_ms };
         let arguments = service_encode(&args, service_check_oa_router_observe_offer_arguments, enc_oa_router_observe_offer_arguments, decode_oa_router_observe_offer_arguments).map_err(CallError::Refusal)?;
         let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "ObserveOffer".into(), arguments, timeout_ms: None };
-        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_exchange_waiting(&self.transport, request, u64::try_from(args.wait_ms).unwrap_or(0))?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -8693,7 +8763,7 @@ impl<T: FrameTransport> Router for RouterClient<T> {
         let args = OARouterObserveHostsArguments { after, wait_ms };
         let arguments = service_encode(&args, service_check_oa_router_observe_hosts_arguments, enc_oa_router_observe_hosts_arguments, decode_oa_router_observe_hosts_arguments).map_err(CallError::Refusal)?;
         let request = OAServiceFrame { version: 1, service: "abstraction.router/router@1".into(), method: "ObserveHosts".into(), arguments, timeout_ms: None };
-        let reply = service_exchange_timed(&self.transport, request)?;
+        let reply = service_exchange_waiting(&self.transport, request, u64::try_from(args.wait_ms).unwrap_or(0))?;
         let reply = service_decode(&reply, decode_oa_service_reply).map_err(CallError::Refusal)?;
         if reply.version != 1 {
             return Err(CallError::Dispatch("unknown_version"));
@@ -8714,15 +8784,190 @@ impl<T: FrameTransport> Router for RouterClient<T> {
 }
 
 impl<T: FrameTransport> RouterClient<T> {
-    pub fn observe_hosts_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<HostsObservation,CallError<T::Error>>> + '_ {
-        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms); let mut _observe_closed=false;
-        ::std::iter::from_fn(move || {
-            if _observe_closed {return None;}
-            if _observe_invalid {_observe_invalid=false;_observe_closed=true;return Some(Err(CallError::Dispatch("invalid_request")));}
-            let _observe_result=self.observe_hosts(after.clone(),wait_ms);
-            if let Ok(ref _observe_page)=_observe_result {after=_observe_page.next.clone();}
-            Some(_observe_result)
+    /// observe_hosts_pages gives every answer of ObserveHosts that is changed or unchanged, and asks again from its
+    /// cursor. After gap it asks again from an empty cursor, a fresh snapshot; when it gave
+    /// answers since the last fresh snapshot it reports ListRestart first: drop them.
+    /// A gap directly after a fresh snapshot ends it with ListRefusal "stalled".
+    /// Another outcome ends it with ListRefusal. A call's error comes back unchanged,
+    /// and the next step asks again from the last answer's cursor; no call is retried
+    /// inside a step. The client's deadline and cancel apply; the helper adds no time
+    /// and no limit.
+    pub fn observe_hosts_pages(&self, after: ::std::string::String, wait_ms: i64) -> impl ::std::iter::Iterator<Item=::std::result::Result<HostsObservation,ListError<CallError<T::Error>,HostsObservation>>> + '_ {
+        let mut after=after; let mut _observe_invalid=!(0..=30000).contains(&wait_ms);
+        let (mut _observe_done, mut _observe_held, mut _observe_restarted) = (false, false, false);
+        ::std::iter::from_fn(move || loop {
+            if _observe_done {return None;}
+            if _observe_invalid {_observe_invalid=false;_observe_done=true;return Some(Err(ListError::Call(CallError::Dispatch("invalid_request"))));}
+            let _observe_page = match self.observe_hosts(after.clone(),wait_ms) {
+                Ok(_observe_page) => _observe_page,
+                Err(e) => return Some(Err(ListError::Call(e))),
+            };
+            match _observe_page.outcome.as_str() {
+                "changed" | "unchanged" => _observe_restarted = false,
+                "gap" => {
+                    if _observe_restarted {
+                        _observe_done = true;
+                        return Some(Err(ListError::Refused("stalled", Box::new(_observe_page))));
+                    }
+                    _observe_restarted = true;
+                    after.clear();
+                    if _observe_held {
+                        _observe_held = false;
+                        return Some(Err(ListError::Restarted));
+                    }
+                    continue;
+                }
+                outcome => {
+                    _observe_done = true;
+                    return Some(Err(ListError::Refused(outcome, Box::new(_observe_page))));
+                }
+            }
+            _observe_held = true;
+            let _ = (_observe_held, _observe_restarted);
+            after = _observe_page.next.clone();
+            return Some(Ok(_observe_page));
         })
+    }
+}
+
+impl<T: FrameTransport> RouterClient<T> {
+    /// modalities_pages gives every page of Modalities whole, in order, from the first page.
+    /// A gap before any page starts the list again silently. A gap after pages reports
+    /// ListRestart, and the next step gives the list again from its first page: drop
+    /// what this reading gave. Another outcome ends the list with ListRefusal, and a
+    /// call's error ends it unchanged. A page whose next cursor is the one just asked
+    /// for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+    /// The client's deadline and cancel apply; the helper adds no time and no limit.
+    pub fn modalities_pages(&self, limit: i64) -> impl ::std::iter::Iterator<Item = ::std::result::Result<ModalityPage, ListError<CallError<T::Error>, ModalityPage>>> + '_ {
+        let mut _list_cursor = ::std::string::String::new();
+        let mut _list_held = false;
+        let mut _list_last = false;
+        let mut _list_done = false;
+        let mut _list_restarted = false;
+        let mut _list_stalled: ::std::option::Option<ModalityPage> = None;
+        ::std::iter::from_fn(move || loop {
+            if _list_done || _list_last {
+                _list_done = true;
+                return None;
+            }
+            if let Some(_list_page) = _list_stalled.take() {
+                _list_done = true;
+                return Some(Err(ListError::Refused("stalled", Box::new(_list_page))));
+            }
+            let _list_page = match self.modalities(_list_cursor.clone(), limit) {
+                Ok(_list_page) => _list_page,
+                Err(e) => {
+                    _list_done = true;
+                    return Some(Err(ListError::Call(e)));
+                }
+            };
+            match _list_page.outcome.as_str() {
+                "page" => _list_restarted = false,
+                "gap" => {
+                    if _list_restarted {
+                        _list_done = true;
+                        return Some(Err(ListError::Refused("stalled", Box::new(_list_page))));
+                    }
+                    _list_restarted = true;
+                    _list_cursor.clear();
+                    if _list_held {
+                        _list_held = false;
+                        return Some(Err(ListError::Restarted));
+                    }
+                    continue;
+                }
+                outcome => {
+                    _list_done = true;
+                    return Some(Err(ListError::Refused(outcome, Box::new(_list_page))));
+                }
+            }
+            _list_last = _list_page.next.is_empty() || _list_page.complete;
+            if !_list_last && _list_page.next == _list_cursor {
+                _list_stalled = Some(_list_page.clone());
+            }
+            _list_cursor = _list_page.next.clone();
+            _list_held = true;
+            return Some(Ok(_list_page));
+        })
+    }
+
+    /// modalities_items gives the items of every page of Modalities in order, from the first page.
+    /// It holds one page. A gap before any item starts the list again silently.
+    /// A gap after items reports ListRestart, and the next step gives the list again
+    /// from its first item: drop what this reading gave. Another outcome ends the list
+    /// with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+    /// is the one just asked for, or a gap directly after a restart, ends it with
+    /// ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+    /// no time and no limit.
+    pub fn modalities_items(&self, limit: i64) -> impl ::std::iter::Iterator<Item = ::std::result::Result<::std::string::String, ListError<CallError<T::Error>, ModalityPage>>> + '_ {
+        let mut _list_cursor = ::std::string::String::new();
+        let mut _list_held = false;
+        let mut _list_items: ::std::vec::IntoIter<::std::string::String> = ::std::vec::Vec::new().into_iter();
+        let mut _list_last = false;
+        let mut _list_done = false;
+        let mut _list_restarted = false;
+        let mut _list_stalled: ::std::option::Option<ModalityPage> = None;
+        ::std::iter::from_fn(move || loop {
+            if let Some(_list_item) = _list_items.next() {
+                _list_held = true;
+                return Some(Ok(_list_item));
+            }
+            if _list_done || _list_last {
+                _list_done = true;
+                return None;
+            }
+            if let Some(_list_page) = _list_stalled.take() {
+                _list_done = true;
+                return Some(Err(ListError::Refused("stalled", Box::new(_list_page))));
+            }
+            let _list_page = match self.modalities(_list_cursor.clone(), limit) {
+                Ok(_list_page) => _list_page,
+                Err(e) => {
+                    _list_done = true;
+                    return Some(Err(ListError::Call(e)));
+                }
+            };
+            match _list_page.outcome.as_str() {
+                "page" => _list_restarted = false,
+                "gap" => {
+                    if _list_restarted {
+                        _list_done = true;
+                        return Some(Err(ListError::Refused("stalled", Box::new(_list_page))));
+                    }
+                    _list_restarted = true;
+                    _list_cursor.clear();
+                    if _list_held {
+                        _list_held = false;
+                        return Some(Err(ListError::Restarted));
+                    }
+                    continue;
+                }
+                outcome => {
+                    _list_done = true;
+                    return Some(Err(ListError::Refused(outcome, Box::new(_list_page))));
+                }
+            }
+            _list_last = _list_page.next.is_empty() || _list_page.complete;
+            if !_list_last && _list_page.next == _list_cursor {
+                _list_stalled = Some(_list_page.clone());
+            }
+            _list_cursor = _list_page.next.clone();
+            _list_items = _list_page.modalities.into_iter();
+        })
+    }
+
+    /// modalities_all returns every item of one complete reading of Modalities. A gap discards
+    /// what it read and starts again.
+    pub fn modalities_all(&self, limit: i64) -> ::std::result::Result<::std::vec::Vec<::std::string::String>, ListError<CallError<T::Error>, ModalityPage>> {
+        let mut _list_out = ::std::vec::Vec::new();
+        for _list_step in self.modalities_items(limit) {
+            match _list_step {
+                Ok(_list_item) => _list_out.push(_list_item),
+                Err(ListError::Restarted) => _list_out.clear(),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(_list_out)
     }
 }
 

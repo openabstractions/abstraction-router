@@ -421,7 +421,7 @@ inline const std::vector<std::string> kEndpointDescriptionOutcomeNames = {"descr
 
 inline const std::vector<std::string> kProfiles = {"chat", "embed", "transcription", "speech", "image", "live", "video"};
 
-inline const std::vector<std::string> kModelsWires = {"ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"};
+inline const std::vector<std::string> kModelsWires = {"ollama-api"};
 
 inline const std::vector<std::string> kVerdicts = {"resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"};
 
@@ -723,11 +723,12 @@ struct HostProbe {
 // over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
 // the router reads its model list, loaded models and context windows through
 // and asks it to load a model through: one of models_wires, or empty for the
-// inference wire's own model list with no loaded state. default_base is the
-// address its vendor documents. paths maps a profile to the request path that
-// profile is served at below the base. speech_formats are the audio formats its
-// speech path produces. probes are where its own records say where it listens,
-// in order; the first that yields an address wins.
+// inference wire's own model list with no loaded state; a server read another
+// way is reached through its package's provider. default_base is the address
+// its vendor documents. paths maps a profile to the request path that profile
+// is served at below the base. speech_formats are the audio formats its speech
+// path produces. probes are where its own records say where it listens, in
+// order; the first that yields an address wins.
 struct HostKind {
     std::string kind;
     std::string title;
@@ -741,7 +742,8 @@ struct HostKind {
 
 // The catalogue document host-kinds.json: the local server kinds the router
 // reaches by data. Core ships one from its installer; engine packages and
-// integrations add kinds through their declarations.
+// integrations add kinds through their declarations. A kind routes requests to
+// a server and grants nothing.
 struct HostKinds {
     std::vector<HostKind> kinds;
 };
@@ -804,7 +806,10 @@ struct OfferRequest {
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
 // the family's display name as in Family. output is the smallest output_length
-// across the counted aliases that state one, 0 when none does.
+// across the counted aliases that state one, 0 when none does. reasoning is the
+// reasoning controls every counted alias takes: the levels all of them have,
+// budget when all take one, and their shared default. Display data; it grants
+// nothing.
 struct Offer {
     std::string family;
     std::vector<std::string> names;
@@ -815,6 +820,7 @@ struct Offer {
     std::vector<std::string> unknown;
     std::string title;
     std::int64_t output = 0;
+    std::optional<ReasoningSupport> reasoning;
 };
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -2580,6 +2586,14 @@ inline void enc_offer(std::string& out, const Offer& v, int depth) {
         esc(out, "output");
         out += ": ";
         num(out, v.output);
+    }
+    if (v.reasoning.has_value()) {
+        out += ',';
+        out += '\n';
+        pad(out, depth + 1);
+        esc(out, "reasoning");
+        out += ": ";
+        enc_reasoning_support(out, *v.reasoning, depth + 1);
     }
     out += '\n';
     pad(out, depth);
@@ -5380,6 +5394,10 @@ inline Offer decode_offer(Reader& r) {
                 if (seen & 256u) r.refuse("duplicate_field");
                 seen |= 256u;
                 v.output = r.integer(INT64_MIN, INT64_MAX);
+            } else if (key == "reasoning") {
+                if (seen & 512u) r.refuse("duplicate_field");
+                seen |= 512u;
+                v.reasoning = decode_reasoning_support(r);
             } else {
                 if (!unknown_keys.emplace(key, true).second) r.refuse("duplicate_key");
                 r.skip_value();
@@ -7390,19 +7408,34 @@ inline std::string service_name(std::string_view frame){return detail::service_p
 struct FrameExchanger{virtual ~FrameExchanger()=default;virtual std::string exchange_frame(std::string_view frame)=0;};
 struct ServiceError:std::runtime_error{std::string code,message;ServiceError(std::string c,std::string m):std::runtime_error(m.empty()?c:m),code(c),message(m){}};
 namespace detail {
+// The bytes the encoder writes in place of a request's closing LF and } when
+// it carries timeout_ms, up to the value, and the closing bytes: the
+// depth-zero envelope writes timeout_ms last.
+inline const std::pair<std::string,std::string>& service_timed(){
+ static const std::pair<std::string,std::string> parts=[]{
+  OAServiceFrame v;v.version=1;v.service="a.b/c@1";v.method="M";v.arguments="{}";
+  std::string plain,timed;enc_oa_service_frame(plain,v,0);v.timeout_ms=0;enc_oa_service_frame(timed,v,0);
+  const auto cut=plain.size()-2;
+  if(plain.size()<2||plain.compare(cut,2,"\n}")!=0||timed.compare(0,cut,plain,0,cut)!=0||timed.size()<cut+3||timed.compare(timed.size()-3,3,"0\n}")!=0)throw DispatchError("malformed");
+  return std::pair<std::string,std::string>(timed.substr(cut,timed.size()-3-cut),timed.substr(timed.size()-2));
+ }();
+ return parts;
+}
+// Rebuilds the one encoded request with the remaining milliseconds when the
+// transport writes it to a peer that reads timeout_ms.
 struct ServiceRetime {
- OAServiceFrame& request;
+ std::string_view frame;
  void operator()(std::uint32_t remaining_ms,std::string& rebuilt) const {
-  request.timeout_ms=remaining_ms;
-  rebuilt.clear();
-  enc_oa_service_frame(rebuilt,request,0);
-  service_payload(rebuilt);
+  const auto& [insert,tail]=service_timed();
+  if(frame.size()<tail.size()||frame.substr(frame.size()-tail.size())!=tail)throw DispatchError("malformed");
+  rebuilt.assign(frame.data(),frame.size()-tail.size());
+  rebuilt+=insert;rebuilt+=std::to_string(remaining_ms);rebuilt+=tail;
  }
 };
 template<class Transport,class Access=::abstraction::ipc::detail::GeneratedFrameCall>
-auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame& request,int)
- -> decltype(Access::exchange(transport,frame,ServiceRetime{request})) {
- return Access::exchange(transport,frame,ServiceRetime{request});
+auto exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,int)
+ -> decltype(Access::exchange(transport,frame,ServiceRetime{frame})) {
+ return Access::exchange(transport,frame,ServiceRetime{frame});
 }
 template<class Transport>
 decltype(auto) exchange_service_frame(Transport& transport,std::string_view frame,OAServiceFrame&,long) {
@@ -7489,6 +7522,45 @@ template<class... Services>std::string describe_endpoint_with_checks(std::string
  }catch(const Refusal&e){ServiceError error(e.word,"");return detail::service_reply(v,"",&error);}
 }
 template<class... Services>std::string describe_endpoint(std::string_view frame,const std::string& program,const std::string& version,const Services&... services){return describe_endpoint_with_checks(frame,program,version,std::vector<EndpointProducerCheck>{},services...);}
+
+namespace detail {
+// The transport with its own time limit widened by wait_ms, the time the
+// receiver may hold this call's reply, when it offers with_call_wait as
+// ipc::FrameTransport does; any other transport is used as it is.
+template<class Transport>
+auto with_call_wait(Transport& transport,std::int64_t wait_ms,int)->decltype(transport.with_call_wait(std::uint32_t{})){return transport.with_call_wait(wait_ms<=0?0u:wait_ms>std::int64_t(UINT32_MAX)?UINT32_MAX:std::uint32_t(wait_ms));}
+template<class Transport>
+Transport& with_call_wait(Transport& transport,std::int64_t,long){return transport;}
+}  // namespace detail
+// ListRestart is a list helper's report of a gap after it gave items: the next
+// step reads the list again from its first item. Drop what this reading gave.
+struct ListRestart:std::runtime_error{std::string service,method;ListRestart(std::string s,std::string m):std::runtime_error(s+" "+m+": the list restarts after a gap"),service(std::move(s)),method(std::move(m)){}};
+// ListRefusal ends a list helper when a page answers outcome, which is neither
+// the list's page word nor gap, or "stalled": a page whose next cursor is the
+// one just asked for, or a gap directly after a restart. page is that page
+// record.
+template<class Page>struct ListRefusal:std::runtime_error{std::string service,method,outcome;Page page;ListRefusal(std::string s,std::string m,std::string o,Page p):std::runtime_error(s+" "+m+": list refused: "+o),service(std::move(s)),method(std::move(m)),outcome(std::move(o)),page(std::move(p)){}};
+namespace detail {
+template<class Page,class Item,class Read>class ListItems{
+Read read_;const char* service_;const char* method_;std::vector<std::string> pages_;void(*fill_)(std::vector<Item>&,Page&);std::string Page::*next_;bool Page::*end_;const char* gap_;bool follow_;
+std::string cursor_;bool held_=false,last_=false,done_=false,restarted_=false;std::optional<Page> stalled_;std::vector<Item> buffer_;std::size_t at_=0;
+public:
+// A follower (follow) reads an observation: pages answers whose outcome is in
+// pages from cursor, never ends by itself, keeps a repeated cursor and asks
+// again after a call's error.
+ListItems(Read read,const char* service,const char* method,std::vector<std::string> pages,void(*fill)(std::vector<Item>&,Page&),std::string Page::*next,bool Page::*end,std::string cursor="",const char* gap="gap",bool follow=false):read_(std::move(read)),service_(service),method_(method),pages_(std::move(pages)),fill_(fill),next_(next),end_(end),gap_(gap),follow_(follow),cursor_(std::move(cursor)){}
+// next gives the next item, or nothing at the end of the list. It throws
+// ListRestart, ListRefusal<Page> or the call's own error.
+std::optional<Item> next(){for(;;){if(at_<buffer_.size()){held_=true;return std::move(buffer_[at_++]);}if(done_||last_){done_=true;return std::nullopt;}if(stalled_){done_=true;throw ListRefusal<Page>(service_,method_,"stalled",std::move(*stalled_));}std::optional<Page> page;try{page.emplace(read_(cursor_));}catch(...){done_=!follow_;throw;}std::string word(wire_name(page->outcome));if(gap_&&word==gap_){if(restarted_){done_=true;throw ListRefusal<Page>(service_,method_,"stalled",std::move(*page));}restarted_=true;cursor_.clear();if(held_){held_=false;throw ListRestart(service_,method_);}continue;}bool known=false;for(const auto& w:pages_)known=known||w==word;if(!known){done_=true;throw ListRefusal<Page>(service_,method_,word,std::move(*page));}std::string asked=std::move(cursor_);cursor_=(*page).*next_;restarted_=false;last_=!follow_&&(cursor_.empty()||(end_&&(*page).*end_));if(!follow_&&!last_&&cursor_==asked)stalled_=*page;fill_(buffer_,*page);at_=0;}}
+// close stops the list; the next call ends it.
+void close(){done_=true;}
+struct End{};
+struct Iterator{ListItems* list;std::optional<Item> value;Iterator& operator++(){value=list->next();return *this;}void close(){list->close();value.reset();}const Item& operator*()const{return *value;}bool operator!=(End)const{return value.has_value();}};
+Iterator begin(){Iterator it{this,std::nullopt};++it;return it;}
+End end(){return {};}
+};
+template<class Item,class Items>std::vector<Item> list_all(Items items){std::vector<Item> out;for(;;){try{while(auto item=items.next())out.push_back(std::move(*item));return out;}catch(const ListRestart&){out.clear();}}}
+}  // namespace detail
 struct Router{virtual ~Router()=default;
 virtual ModalityPage modalities(const std::string& cursor,const std::int64_t& limit)=0;
 virtual ModelsSnapshot models(const bool& fresh)=0;
@@ -7502,31 +7574,31 @@ template<class Transport>struct RouterClient:Router{Transport& transport_;explic
 ModalityPage modalities(const std::string& cursor,const std::int64_t& limit)override{detail::OARouterModalitiesArguments args;
 args.cursor=cursor;
 args.limit=limit;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Modalities";detail::enc_oa_router_modalities_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Modalities";detail::enc_oa_router_modalities_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_modalities_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ModelsSnapshot models(const bool& fresh)override{detail::OARouterModelsArguments args;
 args.fresh=fresh;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Models";detail::enc_oa_router_models_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Models";detail::enc_oa_router_models_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_models_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 HostsSnapshot hosts(const bool& fresh)override{detail::OARouterHostsArguments args;
 args.fresh=fresh;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Hosts";detail::enc_oa_router_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Hosts";detail::enc_oa_router_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 PickResult pick(const PickRequest& request)override{detail::OARouterPickArguments args;
 args.request=request;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Pick";detail::enc_oa_router_pick_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Pick";detail::enc_oa_router_pick_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_pick_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 OfferSnapshot offer(const OfferRequest& request)override{detail::OARouterOfferArguments args;
 args.request=request;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Offer";detail::enc_oa_router_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="Offer";detail::enc_oa_router_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
@@ -7534,24 +7606,46 @@ OfferObservation observe_offer(const OfferRequest& request,const std::string& cu
 args.request=request;
 args.cursor=cursor;
 args.wait_ms=wait_ms;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveOffer";detail::enc_oa_router_observe_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveOffer";detail::enc_oa_router_observe_offer_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
+auto&& waiting=detail::with_call_wait(transport_,args.wait_ms,0);auto response=detail::exchange_service_frame(waiting,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_offer_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 HostsObservation observe_hosts(const std::string& after,const std::int64_t& wait_ms)override{detail::OARouterObserveHostsArguments args;
 args.after=after;
 args.wait_ms=wait_ms;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveHosts";detail::enc_oa_router_observe_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
-auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/router@1";v.method="ObserveHosts";detail::enc_oa_router_observe_hosts_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
+auto&& waiting=detail::with_call_wait(transport_,args.wait_ms,0);auto response=detail::exchange_service_frame(waiting,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_router_observe_hosts_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
-auto observe_hosts_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");detail::OARouterObserveHostsArguments _observe_args;
-_observe_args.after=after;
-_observe_args.wait_ms=wait_ms;
-using PageType=HostsObservation;struct Range {struct End{};struct Iterator {RouterClient* client;detail::OARouterObserveHostsArguments* args;PageType* value;bool* closed;
-Iterator& operator++(){if(!*closed){auto page=client->observe_hosts(args->after,args->wait_ms);args->after=page.next;*value=page;}return *this;}
-const PageType& operator*()const{return *value;}bool operator!=(End)const{return !*closed;}void close(){*closed=true;}
-};RouterClient* client;detail::OARouterObserveHostsArguments args;PageType value{};bool closed=false;Iterator begin(){Iterator it{client,&args,&value,&closed};++it;return it;}End end(){return {};}};return Range{this,_observe_args};}
+// observe_hosts_pages gives every answer of ObserveHosts that is changed or unchanged, and asks again from its
+// cursor. After gap it asks again from an empty cursor, a fresh snapshot; when it gave
+// answers since the last fresh snapshot it reports ListRestart first: drop them.
+// A gap directly after a fresh snapshot ends it with ListRefusal "stalled".
+// Another outcome ends it with ListRefusal. A call's error comes back unchanged,
+// and the next step asks again from the last answer's cursor; no call is retried
+// inside a step. The client's deadline and cancel apply; the helper adds no time
+// and no limit.
+auto observe_hosts_pages(const std::string& after,const std::int64_t& wait_ms){if(wait_ms<0||wait_ms>30000)throw std::invalid_argument("observe wait_ms is 0..30000");auto observe_read=[this,wait_ms](const std::string& observe_cursor){return this->observe_hosts(observe_cursor,wait_ms);};return detail::ListItems<HostsObservation,HostsObservation,decltype(observe_read)>(observe_read,"abstraction.router/router@1","ObserveHosts",{"changed","unchanged"},[](std::vector<HostsObservation>& out,HostsObservation& page){out.clear();out.push_back(std::move(page));},&HostsObservation::next,nullptr,after,"gap",true);}
+// modalities_pages gives every page of Modalities whole, in order, from the first page.
+// A gap before any page starts the list again silently. A gap after pages reports
+// ListRestart, and the next step gives the list again from its first page: drop
+// what this reading gave. Another outcome ends the list with ListRefusal, and a
+// call's error ends it unchanged. A page whose next cursor is the one just asked
+// for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+// The client's deadline and cancel apply; the helper adds no time and no limit.
+auto modalities_pages(const std::int64_t& limit){auto list_read=[this,limit](const std::string& list_cursor){return this->modalities(list_cursor,limit);};return detail::ListItems<ModalityPage,ModalityPage,decltype(list_read)>(list_read,"abstraction.router/router@1","Modalities",{"page"},[](std::vector<ModalityPage>& out,ModalityPage& page){out.clear();out.push_back(std::move(page));},&ModalityPage::next,&ModalityPage::complete);}
+// modalities_items gives the items of every page of Modalities in order, from the first page.
+// It holds one page. A gap before any item starts the list again silently.
+// A gap after items reports ListRestart, and the next step gives the list again
+// from its first item: drop what this reading gave. Another outcome ends the list
+// with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+// is the one just asked for, or a gap directly after a restart, ends it with
+// ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+// no time and no limit.
+auto modalities_items(const std::int64_t& limit){auto list_read=[this,limit](const std::string& list_cursor){return this->modalities(list_cursor,limit);};return detail::ListItems<ModalityPage,std::string,decltype(list_read)>(list_read,"abstraction.router/router@1","Modalities",{"page"},[](std::vector<std::string>& out,ModalityPage& page){out=std::move(page.modalities);},&ModalityPage::next,&ModalityPage::complete);}
+// modalities_all returns every item of one complete reading of Modalities. A gap discards
+// what it read and starts again.
+std::vector<std::string> modalities_all(const std::int64_t& limit){return detail::list_all<std::string>(modalities_items(limit));}
 };
 struct RouterService{inline static constexpr std::string_view kWireName="abstraction.router/router@1";inline static constexpr std::string_view kCapability="abstraction.router";template<class Transport>using Client=RouterClient<Transport>;};
 struct RouterDispatcher:FrameWriter,FrameExchanger{Router&handler;explicit RouterDispatcher(Router&h):handler(h){}
@@ -7559,7 +7653,7 @@ struct RouterDispatcher:FrameWriter,FrameExchanger{Router&handler;explicit Route
 template<class H,class=decltype(static_cast<Router&>(*static_cast<H*>(nullptr)))>explicit RouterDispatcher(H&h):handler(h),ready_self_(&h),ready_hook_(detail::ready_hook<H>(0)),metadata_hook_(detail::metadata_hook<H>(0)){}
 // This dispatcher's service as abstraction.facade/endpoint@1 Describe lists it.
 DescribedService describe_service()const{DescribedService s{"abstraction.router/router@1",true,std::string()};if(ready_hook_){s.ready=ready_hook_(ready_self_,s.why);if(s.ready)s.why.clear();}return s;}
-std::string describe_service_definition_hash()const{return "sha256:3531a048c794ad6dbaf6a58be8413fe46cd5ed9e1316dcd81fa70e83c43f81fd";}
+std::string describe_service_definition_hash()const{return "sha256:a73955c4a445f1cb24f08f9edb1ed935a59fcc74484ff793072673de7bff84b8";}
 std::pair<std::vector<std::string>,std::map<std::string,std::string>> describe_service_metadata()const{if(metadata_hook_)return metadata_hook_(ready_self_);return {};}
 void write_frame(std::string_view frame)override{auto v=detail::service_payload(frame);if(v.service!="abstraction.router/router@1")throw DispatchError("unknown_service");
 if(v.method=="Modalities"){
@@ -7691,14 +7785,14 @@ template<class Transport>struct ResidentsClient:Residents{Transport& transport_;
 ResidentChange load(const std::string& host,const std::string& model)override{detail::OAResidentsLoadArguments args;
 args.host=host;
 args.model=model;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/residents@1";v.method="Load";detail::enc_oa_residents_load_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/residents@1";v.method="Load";detail::enc_oa_residents_load_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_residents_load_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }
 ResidentChange unload(const std::string& host,const std::string& model)override{detail::OAResidentsUnloadArguments args;
 args.host=host;
 args.model=model;
-detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/residents@1";v.method="Unload";detail::enc_oa_residents_unload_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);detail::service_payload(frame);
+detail::OAServiceFrame v;v.version=1;v.service="abstraction.router/residents@1";v.method="Unload";detail::enc_oa_residents_unload_arguments(v.arguments,args,1);std::string frame;detail::enc_oa_service_frame(frame,v,0);Raw().swap(v.arguments);detail::service_payload(frame);
 auto response=detail::exchange_service_frame(transport_,frame,v,0);auto payload=detail::service_response(response,v.service,v.method);detail::Reader r{payload};r.depth=1;r.skip_ws();auto result=detail::decode_oa_residents_unload_result(r);r.skip_ws();if(r.pos!=r.buf.size())r.refuse("trailing_bytes");
 return result.value;
 }

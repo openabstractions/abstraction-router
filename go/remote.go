@@ -44,7 +44,11 @@ type remoteLink struct {
 	// listing, the union across the remote's own aliases of that name. A name
 	// one of whose aliases reports no profiles is absent: it is judged by the
 	// profiles this runtime declared for the remote.
-	profiles      map[string][]string
+	profiles map[string][]string
+	// capabilities is what each servable remote name takes and gives, as the
+	// remote's own router reports it for that name. Two aliases of one name
+	// keep the reasoning efforts both take.
+	capabilities  map[string]*ModelCapabilities
 	objects       map[string][]ModelObject
 	objectAliases map[string][]string
 	// resident is each servable remote name the remote's own router reported
@@ -133,6 +137,7 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 			h.remote.mu.Lock()
 			h.remote.objects = nil
 			h.remote.objectAliases = nil
+			h.remote.capabilities = nil
 			h.remote.resident, h.remote.roundTrip = nil, 0
 			h.remote.mu.Unlock()
 			return nil, fmt.Errorf("remote %s: %w", address, err)
@@ -141,6 +146,8 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 		contexts := map[string]modelContext{}
 		profiles := map[string][]string{}
 		unreported := map[string]bool{}
+		capabilities := map[string]*ModelCapabilities{}
+		stated := map[string]bool{}
 		objects := map[string][]ModelObject{}
 		objectAliases := map[string][]string{}
 		for _, f := range models.Models {
@@ -178,6 +185,14 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 					observed.output = prior.output
 				}
 				contexts[a.Name] = observed
+				if !stated[a.Name] {
+					stated[a.Name] = true
+					if c := cloneCapabilities(a.Capabilities); c != nil {
+						capabilities[a.Name] = c
+					}
+				} else if kept := capabilities[a.Name]; kept != nil {
+					kept.Reasoning = sharedReasoning(kept.Reasoning, a.Capabilities)
+				}
 				if len(a.Profiles) == 0 {
 					unreported[a.Name] = true
 				}
@@ -194,6 +209,7 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 		h.remote.mu.Lock()
 		h.remote.contexts = contexts
 		h.remote.profiles = profiles
+		h.remote.capabilities = capabilities
 		h.remote.objects = objects
 		h.remote.objectAliases = objectAliases
 		h.remote.resident, h.remote.roundTrip = resident, roundTrip
@@ -222,6 +238,17 @@ func remoteHost(name, address, credential string, client func(context.Context) r
 				}
 			}
 			out[name] = kept
+		}
+		return out
+	}
+	h.modelCapabilities = func(_ context.Context, h *Host, names []string) map[string]*ModelCapabilities {
+		h.remote.mu.Lock()
+		defer h.remote.mu.Unlock()
+		out := make(map[string]*ModelCapabilities, len(names))
+		for _, name := range names {
+			if c := h.remote.capabilities[name]; c != nil {
+				out[name] = cloneCapabilities(c)
+			}
 		}
 		return out
 	}
@@ -369,4 +396,24 @@ func (r *Router) readPairedOffer(ctx context.Context, h *Host, request wire.Offe
 		r.mu.Unlock()
 	}()
 	return awaitPairedOffer(ctx, work)
+}
+
+// sharedReasoning is the reasoning both kept and another alias of the same
+// name take: the efforts in both, budgets when both take them, and the
+// default effort when both state the same one. Nil when either states none.
+func sharedReasoning(kept *ReasoningSupport, other *ModelCapabilities) *ReasoningSupport {
+	if kept == nil || other == nil || other.Reasoning == nil {
+		return nil
+	}
+	out := &ReasoningSupport{Budget: kept.Budget && other.Reasoning.Budget}
+	for _, effort := range kept.Efforts {
+		if slices.Contains(other.Reasoning.Efforts, effort) {
+			out.Efforts = append(out.Efforts, effort)
+		}
+	}
+	if d, o := kept.DefaultEffort, other.Reasoning.DefaultEffort; d != nil && o != nil && *d == *o && slices.Contains(out.Efforts, *d) {
+		v := *d
+		out.DefaultEffort = &v
+	}
+	return out
 }

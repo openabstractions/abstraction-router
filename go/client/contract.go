@@ -3,103 +3,103 @@
 package client
 
 import (
-	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
+	contract0 "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
-type Alias = wire.Alias
-type Ask = wire.Ask
-type AvailabilityCause = wire.AvailabilityCause
+type Alias = contract0.Alias
+type Ask = contract0.Ask
+type AvailabilityCause = contract0.AvailabilityCause
 
-const AvailabilityCauseTransportUnavailable = wire.AvailabilityCauseTransportUnavailable
-const AvailabilityCauseCredential = wire.AvailabilityCauseCredential
-const AvailabilityCauseRights = wire.AvailabilityCauseRights
-const AvailabilityCauseConfiguration = wire.AvailabilityCauseConfiguration
-const AvailabilityCauseMalformed = wire.AvailabilityCauseMalformed
-const AvailabilityCauseUnknown = wire.AvailabilityCauseUnknown
-const AvailabilityCauseOther = wire.AvailabilityCauseOther
+const AvailabilityCauseTransportUnavailable = contract0.AvailabilityCauseTransportUnavailable
+const AvailabilityCauseCredential = contract0.AvailabilityCauseCredential
+const AvailabilityCauseRights = contract0.AvailabilityCauseRights
+const AvailabilityCauseConfiguration = contract0.AvailabilityCauseConfiguration
+const AvailabilityCauseMalformed = contract0.AvailabilityCauseMalformed
+const AvailabilityCauseUnknown = contract0.AvailabilityCauseUnknown
+const AvailabilityCauseOther = contract0.AvailabilityCauseOther
 
-func AvailabilityCauseValues() []AvailabilityCause { return wire.AvailabilityCauseValues() }
+func AvailabilityCauseValues() []AvailabilityCause { return contract0.AvailabilityCauseValues() }
 
-type Caller = wire.Caller
-type Component = wire.Component
-type ContextSource = wire.ContextSource
+type Caller = contract0.Caller
+type Component = contract0.Component
+type ContextSource = contract0.ContextSource
 
-const ContextSourceEffective = wire.ContextSourceEffective
-const ContextSourceMaximum = wire.ContextSourceMaximum
-const ContextSourceDefault = wire.ContextSourceDefault
-const ContextSourceUnknown = wire.ContextSourceUnknown
-const ContextSourceNone = wire.ContextSourceNone
+const ContextSourceEffective = contract0.ContextSourceEffective
+const ContextSourceMaximum = contract0.ContextSourceMaximum
+const ContextSourceDefault = contract0.ContextSourceDefault
+const ContextSourceUnknown = contract0.ContextSourceUnknown
+const ContextSourceNone = contract0.ContextSourceNone
 
-func ContextSourceValues() []ContextSource { return wire.ContextSourceValues() }
+func ContextSourceValues() []ContextSource { return contract0.ContextSourceValues() }
 
-type Decision = wire.Decision
-type Family = wire.Family
-type HostState = wire.HostState
-type ModalityOutcome = wire.ModalityOutcome
+type Decision = contract0.Decision
+type Family = contract0.Family
+type HostState = contract0.HostState
+type ModalityOutcome = contract0.ModalityOutcome
 
-const ModalityOutcomePage = wire.ModalityOutcomePage
-const ModalityOutcomeGap = wire.ModalityOutcomeGap
-const ModalityOutcomeInvalid = wire.ModalityOutcomeInvalid
-const ModalityOutcomeForbidden = wire.ModalityOutcomeForbidden
-const ModalityOutcomeUnavailable = wire.ModalityOutcomeUnavailable
-const ModalityOutcomeNotPermitted = wire.ModalityOutcomeNotPermitted
+const ModalityOutcomePage = contract0.ModalityOutcomePage
+const ModalityOutcomeGap = contract0.ModalityOutcomeGap
+const ModalityOutcomeInvalid = contract0.ModalityOutcomeInvalid
+const ModalityOutcomeForbidden = contract0.ModalityOutcomeForbidden
+const ModalityOutcomeUnavailable = contract0.ModalityOutcomeUnavailable
+const ModalityOutcomeNotPermitted = contract0.ModalityOutcomeNotPermitted
 
-func ModalityOutcomeValues() []ModalityOutcome { return wire.ModalityOutcomeValues() }
+func ModalityOutcomeValues() []ModalityOutcome { return contract0.ModalityOutcomeValues() }
 func ParseModalityOutcome(word string) (ModalityOutcome, bool) {
-	return wire.ParseModalityOutcome(word)
+	return contract0.ParseModalityOutcome(word)
 }
 
-type ModelCapabilities = wire.ModelCapabilities
-type Observation = wire.Observation
-type Offer = wire.Offer
-type OfferOutcome = wire.OfferOutcome
+type ModelCapabilities = contract0.ModelCapabilities
+type Observation = contract0.Observation
+type Offer = contract0.Offer
+type OfferOutcome = contract0.OfferOutcome
 
-const OfferOutcomeOffered = wire.OfferOutcomeOffered
-const OfferOutcomeInvalid = wire.OfferOutcomeInvalid
-const OfferOutcomeUnavailable = wire.OfferOutcomeUnavailable
-const OfferOutcomeForbidden = wire.OfferOutcomeForbidden
-const OfferOutcomeNotPermitted = wire.OfferOutcomeNotPermitted
+const OfferOutcomeOffered = contract0.OfferOutcomeOffered
+const OfferOutcomeInvalid = contract0.OfferOutcomeInvalid
+const OfferOutcomeUnavailable = contract0.OfferOutcomeUnavailable
+const OfferOutcomeForbidden = contract0.OfferOutcomeForbidden
+const OfferOutcomeNotPermitted = contract0.OfferOutcomeNotPermitted
 
-func OfferOutcomeValues() []OfferOutcome                 { return wire.OfferOutcomeValues() }
-func ParseOfferOutcome(word string) (OfferOutcome, bool) { return wire.ParseOfferOutcome(word) }
+func OfferOutcomeValues() []OfferOutcome                 { return contract0.OfferOutcomeValues() }
+func ParseOfferOutcome(word string) (OfferOutcome, bool) { return contract0.ParseOfferOutcome(word) }
 
-type Placement = wire.Placement
+type Placement = contract0.Placement
 
-const PlacementLocal = wire.PlacementLocal
-const PlacementHosted = wire.PlacementHosted
-const PlacementAny = wire.PlacementAny
+const PlacementLocal = contract0.PlacementLocal
+const PlacementHosted = contract0.PlacementHosted
+const PlacementAny = contract0.PlacementAny
 
-func PlacementValues() []Placement                 { return wire.PlacementValues() }
-func ParsePlacement(word string) (Placement, bool) { return wire.ParsePlacement(word) }
+func PlacementValues() []Placement                 { return contract0.PlacementValues() }
+func ParsePlacement(word string) (Placement, bool) { return contract0.ParsePlacement(word) }
 
-type ReasoningEffort = wire.ReasoningEffort
+type ReasoningEffort = contract0.ReasoningEffort
 
-const ReasoningEffortNone = wire.ReasoningEffortNone
-const ReasoningEffortLow = wire.ReasoningEffortLow
-const ReasoningEffortMedium = wire.ReasoningEffortMedium
-const ReasoningEffortHigh = wire.ReasoningEffortHigh
-const ReasoningEffortMax = wire.ReasoningEffortMax
-const ReasoningEffortOn = wire.ReasoningEffortOn
+const ReasoningEffortNone = contract0.ReasoningEffortNone
+const ReasoningEffortLow = contract0.ReasoningEffortLow
+const ReasoningEffortMedium = contract0.ReasoningEffortMedium
+const ReasoningEffortHigh = contract0.ReasoningEffortHigh
+const ReasoningEffortMax = contract0.ReasoningEffortMax
+const ReasoningEffortOn = contract0.ReasoningEffortOn
 
-func ReasoningEffortValues() []ReasoningEffort { return wire.ReasoningEffortValues() }
+func ReasoningEffortValues() []ReasoningEffort { return contract0.ReasoningEffortValues() }
 
-type ReasoningSupport = wire.ReasoningSupport
-type ResidentModel = wire.ResidentModel
-type ServiceErrorCode = wire.ServiceErrorCode
+type ReasoningSupport = contract0.ReasoningSupport
+type ResidentModel = contract0.ResidentModel
+type ServiceErrorCode = contract0.ServiceErrorCode
 
-const ServiceErrorCodeHandlerError = wire.ServiceErrorCodeHandlerError
-const ServiceErrorCodeInvalidResult = wire.ServiceErrorCodeInvalidResult
-const ServiceErrorCodeUnknownVersion = wire.ServiceErrorCodeUnknownVersion
-const ServiceErrorCodeUnknownService = wire.ServiceErrorCodeUnknownService
-const ServiceErrorCodeUnknownMethod = wire.ServiceErrorCodeUnknownMethod
-const ServiceErrorCodeWrongMode = wire.ServiceErrorCodeWrongMode
-const ServiceErrorCodeInternal = wire.ServiceErrorCodeInternal
-const ServiceErrorCodeInvalidRequest = wire.ServiceErrorCodeInvalidRequest
-const ServiceErrorCodeCallerRefused = wire.ServiceErrorCodeCallerRefused
-const ServiceErrorCodeUnknownOperation = wire.ServiceErrorCodeUnknownOperation
-const ServiceErrorCodeUnavailable = wire.ServiceErrorCodeUnavailable
-const ServiceErrorCodeForbidden = wire.ServiceErrorCodeForbidden
+const ServiceErrorCodeHandlerError = contract0.ServiceErrorCodeHandlerError
+const ServiceErrorCodeInvalidResult = contract0.ServiceErrorCodeInvalidResult
+const ServiceErrorCodeUnknownVersion = contract0.ServiceErrorCodeUnknownVersion
+const ServiceErrorCodeUnknownService = contract0.ServiceErrorCodeUnknownService
+const ServiceErrorCodeUnknownMethod = contract0.ServiceErrorCodeUnknownMethod
+const ServiceErrorCodeWrongMode = contract0.ServiceErrorCodeWrongMode
+const ServiceErrorCodeInternal = contract0.ServiceErrorCodeInternal
+const ServiceErrorCodeInvalidRequest = contract0.ServiceErrorCodeInvalidRequest
+const ServiceErrorCodeCallerRefused = contract0.ServiceErrorCodeCallerRefused
+const ServiceErrorCodeUnknownOperation = contract0.ServiceErrorCodeUnknownOperation
+const ServiceErrorCodeUnavailable = contract0.ServiceErrorCodeUnavailable
+const ServiceErrorCodeForbidden = contract0.ServiceErrorCodeForbidden
 
-func ServiceErrorCodeValues() []ServiceErrorCode { return wire.ServiceErrorCodeValues() }
+func ServiceErrorCodeValues() []ServiceErrorCode { return contract0.ServiceErrorCodeValues() }
 
-type Voice = wire.Voice
+type Voice = contract0.Voice

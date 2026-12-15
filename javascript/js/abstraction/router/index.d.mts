@@ -156,11 +156,12 @@ export interface HostAllowance {
 // over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
 // the router reads its model list, loaded models and context windows through
 // and asks it to load a model through: one of models_wires, or empty for the
-// inference wire's own model list with no loaded state. default_base is the
-// address its vendor documents. paths maps a profile to the request path that
-// profile is served at below the base. speech_formats are the audio formats its
-// speech path produces. probes are where its own records say where it listens,
-// in order; the first that yields an address wins.
+// inference wire's own model list with no loaded state; a server read another
+// way is reached through its package's provider. default_base is the address
+// its vendor documents. paths maps a profile to the request path that profile
+// is served at below the base. speech_formats are the audio formats its speech
+// path produces. probes are where its own records say where it listens, in
+// order; the first that yields an address wins.
 export interface HostKind {
   kind: string;
   title: string;
@@ -174,7 +175,8 @@ export interface HostKind {
 
 // The catalogue document host-kinds.json: the local server kinds the router
 // reaches by data. Core ships one from its installer; engine packages and
-// integrations add kinds through their declarations.
+// integrations add kinds through their declarations. A kind routes requests to
+// a server and grants nothing.
 export interface HostKinds {
   kinds: HostKind[];
 }
@@ -295,6 +297,20 @@ export interface JsonRecords {
   ResidentChange: ResidentChange;
 }
 
+export declare class ListRefusal extends Error {
+  constructor(service: string, method: string, outcome: string, page: unknown);
+  service: string;
+  method: string;
+  outcome: string;
+  page: unknown;
+}
+
+export declare class ListRestart extends Error {
+  constructor(service: string, method: string);
+  service: string;
+  method: string;
+}
+
 export type ModalityOutcome = (typeof ModalityOutcome)[keyof typeof ModalityOutcome];
 export declare const ModalityOutcome: Readonly<{ Page: "page"; Gap: "gap"; Invalid: "invalid"; Forbidden: "forbidden"; Unavailable: "unavailable"; NotPermitted: "not_permitted" }>;
 
@@ -390,7 +406,10 @@ export interface Observation {
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
 // the family's display name as in Family. output is the smallest output_length
-// across the counted aliases that state one, 0 when none does.
+// across the counted aliases that state one, 0 when none does. reasoning is the
+// reasoning controls every counted alias takes: the levels all of them have,
+// budget when all take one, and their shared default. Display data; it grants
+// nothing.
 export interface Offer {
   family: string;
   names: string[];
@@ -401,6 +420,7 @@ export interface Offer {
   unknown: string[];
   title: string;
   output: bigint;
+  reasoning: ReasoningSupport | null;
 }
 
 // One long-poll Offer reading. Exactly offered carries observation, offers and
@@ -520,6 +540,8 @@ export declare const ResidentOutcome: Readonly<{ Loaded: "loaded"; Loading: "loa
 /** Load and free the models hosts hold, for the Panel's Models page and any caller its rights allow. Every call asks the configured rights decision with no cached permit; with none every call is forbidden. */
 export declare class ResidentsClient {
   constructor(transport: FrameTransport);
+  /** The frame transport the client calls through, the one its constructor received. */
+  readonly transport: FrameTransport;
   /** Load model on host as a request for it would, and keep it loaded until its memory is needed (MODELHOST-H8). Holders of the memory it needs are asked to yield at the end of their running calls. The call waits for the load to finish within the caller's time; past it the load goes on and the answer is loading. A model already loaded answers loaded. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.load on resource abstraction.router/residents@1. */
   load(host: string, model: string): Promise<ResidentChange>;
   /** Free the memory model holds on host. OA's model host waits until no call uses the model, saves each conversation, then stops it; calls that arrive meanwhile wait and load it again afterwards. A stock server is sent its wire's unload after the router's own calls to that model end. The call waits within the caller's time; past it the stop goes on and the answer is unloading. A host named <remote>/<host> is asked on that runtime. Gated by abstraction.router/resident.unload on resource abstraction.router/residents@1. */
@@ -531,8 +553,13 @@ export declare const ResidentsService: Readonly<{ wireName: "abstraction.router/
 /** Read existing model hosts and choose where a caller may ask. Decisions do not enforce access to hosts outside the router. */
 export declare class RouterClient {
   constructor(transport: FrameTransport);
+  /** The frame transport the client calls through, the one its constructor received. */
+  readonly transport: FrameTransport;
   /** Read the modality catalogue under inventory.read without surveying hosts. limit is 1..64; cursor is at most 256 UTF-8 bytes. Empty cursor starts a listing. Continuations bind caller, runtime instance and catalogue; changed or foreign cursors give gap. Every page uses one current catalogue snapshot. Invalid bounds give invalid; policy refusal gives not_permitted and decision outage gives unavailable, with no partial disclosure. */
   modalities(cursor: string, limit: bigint): Promise<ModalityPage>;
+  modalitiesPages(limit: bigint): AsyncIterableIterator<ModalityPage>;
+  modalitiesItems(limit: bigint): AsyncIterableIterator<string>;
+  modalitiesAll(limit: bigint): Promise<string[]>;
   /** Read model families and aliases. Fresh requests survey the existing hosts. */
   models(fresh: boolean): Promise<ModelsSnapshot>;
   /** Read host residency, duplicate families and routing audit. Who holds the card is abstraction.resource/table@1, outside this subset. */
@@ -576,7 +603,7 @@ export declare function encode(v: PickRequest): Uint8Array;
 
 export declare const fromJson: <K extends keyof JsonRecords>(kind: K, data: Uint8Array) => JsonRecords[K];
 
-export declare const modelsWires: readonly ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
+export declare const modelsWires: readonly ["ollama-api"];
 
 export declare function newAlias(): Alias;
 

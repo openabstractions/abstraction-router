@@ -15,7 +15,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // hostsFixture is a served router over one hosted server whose model list
@@ -23,7 +23,7 @@ import (
 // surveys make one.
 type hostsFixture struct {
 	r        *router.Router
-	c        *client.Client
+	c        *client.RouterClient
 	listings atomic.Int64
 	mu       sync.Mutex
 	models   []string
@@ -148,7 +148,7 @@ func noChanged(t *testing.T, answers <-chan client.HostsObservation, d time.Dura
 func TestObserveHostsOverIPC(t *testing.T) {
 	f := newHostsFixture(t)
 	listed := f.listings.Load()
-	first, err := f.c.ObserveHostsContext(context.Background(), "", 0)
+	first, err := f.c.WithContext(context.Background()).ObserveHosts("", 0)
 	if err != nil || first.Outcome != client.HostsObservationOutcomeChanged || first.Next == "" {
 		t.Fatalf("first observation %+v %v", first, err)
 	}

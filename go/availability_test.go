@@ -94,7 +94,7 @@ func TestRouteContextCancelsHostedListingWithoutReplacingSnapshot(t *testing.T) 
 	}))
 	defer server.Close()
 	r := New(NewHosted("cloud", server.URL, WireOpenAICompatible, ""))
-	_, _, _, _, original := r.Residency(false)
+	_, _, _, _, original := r.CommittedResidency()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -120,7 +120,7 @@ func TestRouteContextCancelsHostedListingWithoutReplacingSnapshot(t *testing.T) 
 	case <-time.After(time.Second):
 		t.Fatal("cancellation did not reach the hosted listing request")
 	}
-	_, _, _, _, after := r.Residency(false)
+	_, _, _, _, after := r.CommittedResidency()
 	if !after.Equal(original) {
 		t.Fatalf("cancelled survey replaced snapshot: %s -> %s", original, after)
 	}

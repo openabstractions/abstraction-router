@@ -7,6 +7,8 @@ export {
   DispatchError,
   EngineCause,
   HostsObservationOutcome,
+  ListRefusal,
+  ListRestart,
   ModalityOutcome,
   OfferOutcome,
   Placement,

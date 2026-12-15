@@ -48,9 +48,11 @@ func TestToWireComponentFieldParity(t *testing.T) {
 
 // TestToWireHostStateFieldParity guards toWireHostState's copy from
 // router.HostState onto wire.HostState, including the Installed int-to-int64
-// widening.
+// widening. Paired and ListPending are this runtime's own readings and are
+// never sent.
 func TestToWireHostStateFieldParity(t *testing.T) {
-	checkFieldParity(t, toWireHostState, nil)
+	checkFieldParity(t, toWireHostState, map[string]string{"Paired": "this runtime's own reading; never sent",
+		"ListPending": "this runtime's own reading; never sent"})
 }
 
 // TestToWireResidentModelFieldParity guards toWireResidentModel's copy from

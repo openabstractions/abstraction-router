@@ -43,11 +43,22 @@ func callerProgram(caller listen.Seen, peer *identity.Peer) string {
 }
 
 // AnswerRemoteContext attributes a receiving-policy-authorized request to its
-// canonical remote subject. It carries no native caller proof.
+// canonical remote subject. It carries no native caller proof. Offer and
+// ObserveOffer count this computer's own servers only, the servers
+// PlacementLocal admits: a hosted request gets no offers, and no paired
+// computer is asked on the caller's behalf.
 func (r *Router) AnswerRemoteContext(ctx context.Context, req Request, peer remote.RemotePeer, domain string) Response {
 	ctx = context.WithValue(ctx, remoteSurveyKey{}, r)
 	ctx = context.WithValue(ctx, r, &surveyLifetime{Context: ctx})
-	return r.answerContext(ctx, req, listen.Seen{}, peer.Program() != "", peer.Program(), domain)
+	if req.Op == OpOffer || req.Op == OpObserveOffer {
+		switch req.Placement {
+		case PlacementHosted:
+			return Response{Offers: []Offer{}}
+		case PlacementAny:
+			req.Placement = PlacementLocal
+		}
+	}
+	return ownComputerOnly(r, r.answerContext(ctx, req, listen.Seen{}, peer.Program() != "", peer.Program(), domain))
 }
 
 type committedReadKey struct{}

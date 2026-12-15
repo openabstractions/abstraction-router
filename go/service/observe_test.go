@@ -16,7 +16,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // TestObserveOfferOverIPC: ObserveOffer crosses the framed service, decides
@@ -66,7 +66,7 @@ func TestObserveOfferOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	c := client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 	request := client.OfferRequest{Placement: client.PlacementHosted, Reserve: 4096}
 	first, err := c.ObserveOffer(request, "", 0)
 	if err != nil || first.Outcome != wire.OfferOutcomeOffered || first.Cursor == "" || len(first.Offers) != 1 {

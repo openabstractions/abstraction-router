@@ -83,7 +83,7 @@ import (
 	"time"
 
 	facade "github.com/openabstractions/abstraction-facade/go"
-	router "github.com/openabstractions/abstraction-router/go/client"
+	router "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 func main() {
@@ -94,13 +94,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	models, err := route.ModelsContext(ctx, false)
+	models, err := route.WithContext(ctx).Models(false)
 	if err != nil {
 		log.Fatal(err)
 	}
 	fmt.Println(len(models.Models), "families")
 
-	result, err := route.PickContext(ctx, router.PickRequest{Model: "qwen2.5:0.5b"})
+	result, err := route.WithContext(ctx).Pick(router.PickRequest{Model: "tiny:0.5b"})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -125,7 +125,7 @@ and this interface does not carry.
 
 ## Hosted servers
 
-A model server is what OpenCode calls a provider. A hosted server is a
+A model server is what agent apps call a provider. A hosted server is a
 provider endpoint off this machine, such as OpenRouter or a LiteLLM
 instance on the LAN. Its entry names a base URL,
 a wire kind (`openai-compatible`, `anthropic-messages`, or
@@ -147,6 +147,10 @@ applied through `abstraction.credentials/applier@1`, as consumer
   performs the call, and no endpoint or key reaches the caller.
 
 ```go
+import router "github.com/openabstractions/abstraction-router/go"
+
+var apply router.Applier // the runtime's in-process applier
+
 r := router.New(router.NewHosted("openrouter", "https://openrouter.ai/api/v1", router.WireOpenAICompatible, "openrouter"))
 r.UseCredentials(apply) // the runtime's in-process applier
 ```
@@ -193,10 +197,10 @@ elsewhere, and every caller is bound to a process the kernel vouches for
 
 ## Names
 
-Name resolution belongs to [`abstraction-model`](https://github.com/openabstractions/abstraction-model). Four servers
-name one model four ways with no overlap — Lemonade's `id` and its
-`checkpoint`, LM Studio's `id`, Ollama's `name:tag`, ComfyUI's bare
-filenames — and every one of them is reported under the family it
+Name resolution belongs to [`abstraction-model`](https://github.com/openabstractions/abstraction-model). Servers name one
+model in different ways with no overlap — an engine host's `id` and its
+`checkpoint`, a file path relative to a models folder, a `name:tag`, a graph
+app's bare filenames — and every one of them is reported under the family it
 belongs to. A `family` is what two names for the same weights must agree
 on before one of them can answer for the other. Two servers serving the
 same name are two aliases of that family, one per server, each with its
@@ -215,21 +219,21 @@ different models; the router picks no winner for a contested name.
 
 A server model is matched to a descriptor, and to its `held_in` stores,
 by one matching function: an adapter that knows its server abbreviates
-names completes them to the store's own spelling first (Ollama:
+names completes them to the store's own spelling first (a manifest store:
 `library/` prefixed when the alias carries no slash), and the completed
 name then matches the store's own name for the content exactly
 ([CONTRACT.md](CONTRACT.md) ROUTE-N2). A key two differently-named held
 objects would both reach names no family and no store.
 
-Evidence from the four adapters this machine reads:
+The ways servers name a model:
 
-| Server | Server's alias | Store's own name | Match |
+| Server naming | Server's alias | Store's own name | Match |
 | --- | --- | --- | --- |
-| LM Studio | `publisher/repo/file.gguf` (`id`) | `publisher/repo/file.gguf` (its tree, path relative to the models folder) | exact, no completion needed |
-| ComfyUI | `checkpoints/file.safetensors` (folder + file name) | `checkpoints/file.safetensors` (its tree, same relative path) | exact, one folder deep |
-| Ollama | `tiny:1b` (`name:tag`, registry-implicit) | `library/tiny:1b` (the manifest path under `registry.ollama.ai`) | the adapter completes `tiny:1b` to `library/tiny:1b` before matching exactly |
-| Lemonade | `unsloth/Qwen3.6-35B-A3B-GGUF:Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf` (`checkpoint`) | the same string (Hugging Face's own `owner/repo:file`) | exact, a Hugging Face `owner/repo` name |
-| Lemonade | `Qwen3.6-35B-A3B-GGUF` (`id`) | no store name shares this key | none — `id` carries no path a store spells, and stays an alias of its own |
+| a path under a models folder | `publisher/repo/file.gguf` (`id`) | `publisher/repo/file.gguf` (its tree, path relative to the models folder) | exact, no completion needed |
+| a folder and file name | `checkpoints/file.safetensors` | `checkpoints/file.safetensors` (its tree, same relative path) | exact, one folder deep |
+| `name:tag`, registry-implicit | `tiny:1b` | `library/tiny:1b` (the manifest path under its registry) | the adapter completes `tiny:1b` to `library/tiny:1b` before matching exactly |
+| a Hugging Face checkpoint | `acme/Tiny-7B-GGUF:Tiny-7B-Q4_K_M.gguf` (`checkpoint`) | the same string (Hugging Face's own `owner/repo:file`) | exact, a Hugging Face `owner/repo` name |
+| an engine host's own id | `Tiny-7B-GGUF` (`id`) | no store name shares this key | none — `id` carries no path a store spells, and stays an alias of its own |
 
 ## Where the weights are
 
@@ -254,10 +258,10 @@ produce.
 
 ## What may break
 
-- **ComfyUI is listed and never routed to.** It runs a graph. Asking for one
+- **A graph app is listed and never routed to.** It runs a graph. Asking for one
   of its weights returns `unservable`.
 - **A cached answer is milliseconds; a fresh one is not.** `fresh: true`
-  reads all four servers, and ComfyUI's per-folder enumeration dominates
+  reads every server, and a graph app's per-folder enumeration dominates
   it. Every answer carries `cache_age_ms`.
 - **The router does not measure the card itself.** It reads who holds
   the machine's accelerator memory from a residency source the runtime

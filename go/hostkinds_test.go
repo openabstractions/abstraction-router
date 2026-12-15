@@ -43,3 +43,20 @@ func TestAnOllamaModelsWireReadsResidency(t *testing.T) {
 		t.Fatalf("route %+v", d)
 	}
 }
+
+func TestDeclareHostKindReadsUnpublishedModelsWireAsEmpty(t *testing.T) {
+	t.Cleanup(func() {
+		hostKinds.Lock()
+		hostKinds.added = nil
+		hostKinds.Unlock()
+	})
+	DeclareHostKind(HostKind{Kind: "example-product-app", Title: "Example", Wire: WireOpenAICompatible, ModelsWire: ModelsWireLMStudio})
+	got, ok := HostKindNamed("example-product-app")
+	if !ok || got.ModelsWire != "" {
+		t.Fatalf("declared kind = %+v, %v; want models wire read as empty", got, ok)
+	}
+	DeclareHostKind(HostKind{Kind: "example-product-app", Title: "Example", Wire: WireOpenAICompatible, ModelsWire: ModelsWireOllama})
+	if got, _ := HostKindNamed("example-product-app"); got.ModelsWire != ModelsWireOllama {
+		t.Fatalf("declared kind = %+v; want the published models wire kept", got)
+	}
+}

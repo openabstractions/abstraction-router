@@ -920,7 +920,7 @@ func TestDemandKeepsLateHostAndPublishesAnsweredHost(t *testing.T) {
 					defer close(finished)
 				}
 				<-release
-				return []string{"unpublished-late-model"}, nil
+				return []string{"late-model"}, nil
 			}
 			return prior(ctx, h)
 		}
@@ -952,8 +952,8 @@ func TestDemandKeepsLateHostAndPublishesAnsweredHost(t *testing.T) {
 		unblock()
 		<-finished
 		synctest.Wait()
-		if got := aliasNames(r); !slices.Equal(got, []string{"fast/after-model", "late/retained-model"}) {
-			t.Fatalf("late worker altered the partial publication: %v", got)
+		if got := aliasNames(r); !slices.Equal(got, []string{"fast/after-model", "late/late-model"}) {
+			t.Fatalf("the late reading did not commit by itself: %v", got)
 		}
 	})
 }
@@ -1057,7 +1057,7 @@ func TestInFlightHostSampleCannotCrossRosterReplacement(t *testing.T) {
 					r.SetHosts()
 				}
 				r.SetHosts(replacement)
-				if _, _, err := r.ModelsContext(t.Context(), false); err != nil || len(aliasNames(r)) != 0 || calls.Load() != 1 || newCalls.Load() != 0 {
+				if _, _, err := r.ModelsContext(t.Context(), false); !errors.Is(err, ErrListNotReady) || len(aliasNames(r)) != 0 || calls.Load() != 1 || newCalls.Load() != 0 {
 					t.Fatal("an in-progress old occurrence was reused or duplicated", err, aliasNames(r), calls.Load(), newCalls.Load())
 				}
 				unblock()

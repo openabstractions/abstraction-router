@@ -233,7 +233,7 @@ export const ServiceErrorCode = Object.freeze({
 
 export const profiles = ["chat", "embed", "transcription", "speech", "image", "live", "video"];
 
-export const modelsWires = ["ollama-api", "lemonade-api-v1", "lmstudio-rest-v0"];
+export const modelsWires = ["ollama-api"];
 
 export const verdicts = ["resident", "would-load", "hosted", "unservable", "not-here", "unparseable", "unauthorised", "no-host"];
 
@@ -1583,6 +1583,14 @@ function writeOffer(out, v, depth) {
     out.ascii(": ");
     num(out, v.output);
   }
+  if (v.reasoning !== undefined && v.reasoning !== null) {
+    out.byte(0x2c);
+    out.byte(0x0a);
+    pad(out, depth + 1);
+    esc(out, "reasoning");
+    out.ascii(": ");
+    writeReasoningSupport(out, v.reasoning, depth + 1);
+  }
   out.byte(0x0a);
   pad(out, depth);
   out.byte(0x7d);
@@ -2739,18 +2747,20 @@ export function newHostProbe() {
 // over, one of wire_kinds or <owner>/<name>@<n>. models_wire is the protocol
 // the router reads its model list, loaded models and context windows through
 // and asks it to load a model through: one of models_wires, or empty for the
-// inference wire's own model list with no loaded state. default_base is the
-// address its vendor documents. paths maps a profile to the request path that
-// profile is served at below the base. speech_formats are the audio formats its
-// speech path produces. probes are where its own records say where it listens,
-// in order; the first that yields an address wins.
+// inference wire's own model list with no loaded state; a server read another
+// way is reached through its package's provider. default_base is the address
+// its vendor documents. paths maps a profile to the request path that profile
+// is served at below the base. speech_formats are the audio formats its speech
+// path produces. probes are where its own records say where it listens, in
+// order; the first that yields an address wins.
 export function newHostKind() {
   return { kind: "", title: "", wire: "", defaultBase: "", paths: {}, speechFormats: [], probes: [], modelsWire: "" };
 }
 
 // The catalogue document host-kinds.json: the local server kinds the router
 // reaches by data. Core ships one from its installer; engine packages and
-// integrations add kinds through their declarations.
+// integrations add kinds through their declarations. A kind routes requests to
+// a server and grants nothing.
 export function newHostKinds() {
   return { kinds: [] };
 }
@@ -2790,9 +2800,12 @@ export function newOfferRequest() {
 // reserve, 0 when nothing remains or context is 0. unknown names the aliases
 // whose server reported no usable request limit, as <server>/<name>. title is
 // the family's display name as in Family. output is the smallest output_length
-// across the counted aliases that state one, 0 when none does.
+// across the counted aliases that state one, 0 when none does. reasoning is the
+// reasoning controls every counted alias takes: the levels all of them have,
+// budget when all take one, and their shared default. Display data; it grants
+// nothing.
 export function newOffer() {
-  return { family: "", names: [], servers: [], context: 0n, contextSource: "", input: 0n, unknown: [], title: "", output: 0n };
+  return { family: "", names: [], servers: [], context: 0n, contextSource: "", input: 0n, unknown: [], title: "", output: 0n, reasoning: null };
 }
 
 // Exactly offered carries observation and offers. Every refusal carries an
@@ -4458,6 +4471,10 @@ function readOffer(r) {
         if (seen & 256) throw r.refuse("duplicate_field");
         seen |= 256;
         v.output = r.integer(-9223372036854775808n, 9223372036854775807n);
+      } else if (key === "reasoning") {
+        if (seen & 512) throw r.refuse("duplicate_field");
+        seen |= 512;
+        v.reasoning = readReasoningSupport(r);
       } else {
         if (unknownKeys.has(key)) throw r.refuse("duplicate_key");
         unknownKeys.add(key);
@@ -5670,6 +5687,54 @@ function _serviceCheck(kind, value, depth = 0) {
   if (!valid) throw new Refusal("wrong_type", 0);
 }
 
+export class ListRestart extends Error {
+  constructor(service, method) { super(`${service} ${method}: the list restarts after a gap`); this.name = "ListRestart"; this.service = service; this.method = method; }
+}
+export class ListRefusal extends Error {
+  constructor(service, method, outcome, page) { super(`${service} ${method}: list refused: ${outcome}`); this.name = "ListRefusal"; this.service = service; this.method = method; this.outcome = outcome; this.page = page; }
+}
+class _ListItems {
+  // A follower (follow true) reads an observation: pages answers whose outcome
+  // is in pages from cursor, never ends by itself, keeps a repeated cursor and
+  // asks again after a call's error.
+  constructor(read, service, method, pages, items, next, end, cursor = "", gap = "gap", follow = false) {
+    this._read = read; this._service = service; this._method = method; this._pages = pages; this._itemsName = items; this._next = next; this._end = end;
+    this._gap = gap; this._follow = follow;
+    this._cursor = cursor; this._held = false; this._items = []; this._at = 0; this._last = false; this._done = false; this._tail = Promise.resolve();
+    this._restarted = false; this._stalled = null;
+  }
+  [Symbol.asyncIterator]() { return this; }
+  next() { const step = this._tail.then(() => this._step()); this._tail = step.catch(() => {}); return step; }
+  async return() { this._done = true; return { done: true, value: undefined }; }
+  async _step() {
+    for (;;) {
+      if (this._at < this._items.length) { this._held = true; return { done: false, value: this._items[this._at++] }; }
+      if (this._done || this._last) { this._done = true; return { done: true, value: undefined }; }
+      if (this._stalled !== null) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", this._stalled); }
+      let page;
+      try { page = await this._read(this._cursor); } catch (e) { this._done = !this._follow; throw e; }
+      if (page.outcome === this._gap) {
+        if (this._restarted) { this._done = true; throw new ListRefusal(this._service, this._method, "stalled", page); }
+        this._restarted = true; this._cursor = "";
+        if (this._held) { this._held = false; throw new ListRestart(this._service, this._method); }
+        continue;
+      }
+      if (!this._pages.includes(page.outcome)) { this._done = true; throw new ListRefusal(this._service, this._method, page.outcome, page); }
+      const asked = this._cursor;
+      this._items = this._itemsName === null ? [page] : page[this._itemsName]; this._at = 0; this._cursor = page[this._next]; this._restarted = false;
+      this._last = !this._follow && (this._cursor === "" || (this._end !== null && page[this._end] === true));
+      if (!this._follow && !this._last && this._cursor === asked) this._stalled = page;
+    }
+  }
+}
+async function _listAll(items) {
+  let out = [];
+  for (;;) {
+    try { for await (const item of items) out.push(item); return out; }
+    catch (e) { if (!(e instanceof ListRestart)) throw e; out = []; }
+  }
+}
+
 const _serviceRecords = Object.create(null);
 _serviceRecords["HostAllowance"] = [["hosts","list<string>","never"],];
 _serviceRecords["PickRequest"] = [["model","string","never"],["fresh","bool","never"],["allowed","HostAllowance","absent"],["profile","string","zero"],];
@@ -5695,7 +5760,7 @@ _serviceRecords["HostsSnapshot"] = [["observation","Observation","never"],["host
 _serviceRecords["Decision"] = [["asked","string","never"],["family","string","never"],["verdict","string","never"],["host","string","never"],["model","string","never"],["endpoint","string","never"],["installedOn","list<string>","never"],["authorised","HostAllowance","absent"],["withheld","list<string>","never"],["loads","i64","never"],["why","string","never"],];
 _serviceRecords["PickResult"] = [["observation","Observation","never"],["decision","Decision","never"],];
 _serviceRecords["OfferRequest"] = [["profile","string","never"],["placement","string","never"],["reserve","i64","never"],["fresh","bool","never"],];
-_serviceRecords["Offer"] = [["family","string","never"],["names","list<string>","never"],["servers","list<string>","never"],["context","i64","never"],["contextSource","string","never"],["input","i64","never"],["unknown","list<string>","zero"],["title","string","zero"],["output","i64","zero"],];
+_serviceRecords["Offer"] = [["family","string","never"],["names","list<string>","never"],["servers","list<string>","never"],["context","i64","never"],["contextSource","string","never"],["input","i64","never"],["unknown","list<string>","zero"],["title","string","zero"],["output","i64","zero"],["reasoning","ReasoningSupport","absent"],];
 _serviceRecords["OfferSnapshot"] = [["observation","Observation","never"],["offers","list<Offer>","never"],["outcome","string","never"],];
 _serviceRecords["OfferObservation"] = [["observation","Observation","never"],["offers","list<Offer>","never"],["outcome","string","never"],["cursor","string","never"],];
 _serviceRecords["ModalityPage"] = [["outcome","string","never"],["modalities","list<string>","never"],["next","string","never"],["complete","bool","never"],];
@@ -5729,19 +5794,44 @@ function _serviceRequest(service, method, argumentsBytes, timeoutMs) {
   },0);
 }
 
-// The frame is encoded once. Its arguments were checked before encoding;
-// the receiver decodes them.
+// identity's ipc_client_max_frame: no client binding sends a larger request in
+// one frame, and a request in parts never carries timeout_ms.
+const _serviceClientMaxFrame = 2097152;
+let _serviceTimed;
+// The bytes the depth-zero writer puts in place of a request's closing LF and }
+// when it carries timeout_ms, up to the value, and the closing bytes. The
+// writer puts timeout_ms last and ends it with 0, LF, and }.
+function _serviceTimedParts() {
+  if (_serviceTimed === undefined) {
+    const empty = new TextEncoder().encode("{}");
+    const plain = _serviceRequest("a.b/c@1", "M", empty);
+    const timed = _serviceRequest("a.b/c@1", "M", empty, 0n);
+    const cut = plain.length - 2, at = timed.length - 3;
+    let same = cut >= 0 && plain[cut] === 0x0a && plain[cut+1] === 0x7d &&
+      timed[at] === 0x30 && timed[at+1] === 0x0a && timed[at+2] === 0x7d;
+    for (let i = 0; same && i < cut; i++) same = plain[i] === timed[i];
+    if (!same) throw new Refusal("malformed", Math.max(0,at));
+    _serviceTimed = [timed.slice(cut, at), timed.slice(at+1)];
+  }
+  return _serviceTimed;
+}
+// The frame is encoded once and is the frame that is sent. Its arguments were
+// checked before encoding; the receiver decodes them. A transport that reads
+// timeout_ms gets the timed form only for a request that fits one frame.
 function _serviceExchange(transport, service, method, argumentsBytes) {
   const frame = _serviceRequest(service, method, argumentsBytes);
   const timedExchange = transport.exchangeFrameTimed;
   if (typeof timedExchange !== "function") return transport.exchangeFrame(frame);
-  const timed = _serviceRequest(service, method, argumentsBytes, 0n);
-  // The generated depth-zero writer ends its last member with 0, LF, and }.
-  const at = timed.length - 3;
-  if (timed[at] !== 0x30 || timed[at+1] !== 0x0a || timed[at+2] !== 0x7d) {
-    throw new Refusal("malformed", Math.max(0,at));
-  }
-  return timedExchange.call(transport, frame, timed.subarray(0,at), timed.subarray(at+1));
+  const [insert, tail] = _serviceTimedParts();
+  const max = transport.maxFrame;
+  const limit = Number.isInteger(max) && max > 0 && max <= _serviceClientMaxFrame ? max : _serviceClientMaxFrame;
+  if (frame.length + insert.length + 10 > limit) return transport.exchangeFrame(frame);
+  const cut = frame.length - tail.length;
+  if (cut < 0 || frame[cut] !== tail[0] || frame[cut+1] !== tail[1]) throw new Refusal("malformed", Math.max(0,cut));
+  const head = new Uint8Array(cut + insert.length);
+  head.set(frame.subarray(0,cut));
+  head.set(insert, cut);
+  return timedExchange.call(transport, frame, head, tail);
 }
 function _serviceResponse(frame, service, method) {
   if (!(frame instanceof Uint8Array)) throw new TypeError("transport frame must be Uint8Array");
@@ -5756,8 +5846,18 @@ function _serviceResponse(frame, service, method) {
   return reply.payload;
 }
 
+// The transport with its own time limit widened by waitMs, the time the
+// receiver may hold this call's reply, when it offers withCallWait as a facade
+// Binding does; any other transport is unchanged.
+function _withCallWait(transport, waitMs) {
+  const widen = transport?.withCallWait;
+  return typeof widen === "function" && waitMs > 0 ? widen.call(transport, waitMs) : transport;
+}
+
 export class RouterClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async modalities(cursor, limit) {
     const _args = newOARouterModalitiesArguments();
@@ -5770,6 +5870,26 @@ export class RouterClient {
     const _result = _serviceDecode(readOARouterModalitiesResult, _reply, 1);
     return _result.value;
   }
+  // modalitiesPages gives every page of Modalities whole, in order, from the first page.
+  // A gap before any page starts the list again silently. A gap after pages reports
+  // ListRestart, and the next step gives the list again from its first page: drop
+  // what this reading gave. Another outcome ends the list with ListRefusal, and a
+  // call's error ends it unchanged. A page whose next cursor is the one just asked
+  // for, or a gap directly after a restart, ends it with ListRefusal "stalled".
+  // The client's deadline and cancel apply; the helper adds no time and no limit.
+  modalitiesPages(limit) { return new _ListItems((_listCursor) => this.modalities(_listCursor, limit), "abstraction.router/router@1", "Modalities", ["page"], null, "next", "complete"); }
+  // modalitiesItems gives the items of every page of Modalities in order, from the first page.
+  // It holds one page. A gap before any item starts the list again silently.
+  // A gap after items reports ListRestart, and the next step gives the list again
+  // from its first item: drop what this reading gave. Another outcome ends the list
+  // with ListRefusal, and a call's error ends it unchanged. A page whose next cursor
+  // is the one just asked for, or a gap directly after a restart, ends it with
+  // ListRefusal "stalled". The client's deadline and cancel apply; the helper adds
+  // no time and no limit.
+  modalitiesItems(limit) { return new _ListItems((_listCursor) => this.modalities(_listCursor, limit), "abstraction.router/router@1", "Modalities", ["page"], "modalities", "next", "complete"); }
+  // modalitiesAll returns every item of one complete reading of Modalities. A gap discards
+  // what it read and starts again.
+  async modalitiesAll(limit) { return _listAll(this.modalitiesItems(limit)); }
 
   async models(fresh) {
     const _args = newOARouterModelsArguments();
@@ -5822,7 +5942,7 @@ export class RouterClient {
     _args.waitMs = waitMs;
     _serviceCheck("OARouterObserveOfferArguments", _args);
     const _payload = _serviceEncode(writeOARouterObserveOfferArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.router/router@1", "ObserveOffer", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.router/router@1", "ObserveOffer", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "ObserveOffer");
     const _result = _serviceDecode(readOARouterObserveOfferResult, _reply, 1);
     return _result.value;
@@ -5834,24 +5954,30 @@ export class RouterClient {
     _args.waitMs = waitMs;
     _serviceCheck("OARouterObserveHostsArguments", _args);
     const _payload = _serviceEncode(writeOARouterObserveHostsArguments, _args, 1);
-    const _frame = await _serviceExchange(this._transport, "abstraction.router/router@1", "ObserveHosts", _payload);
+    const _frame = await _serviceExchange(_withCallWait(this._transport, waitMs), "abstraction.router/router@1", "ObserveHosts", _payload);
     const _reply = _serviceResponse(_frame, "abstraction.router/router@1", "ObserveHosts");
     const _result = _serviceDecode(readOARouterObserveHostsResult, _reply, 1);
     return _result.value;
   }
-
+  // observeHostsPages gives every answer of ObserveHosts that is changed or unchanged, and asks again from its
+  // cursor. After gap it asks again from an empty cursor, a fresh snapshot; when it gave
+  // answers since the last fresh snapshot it reports ListRestart first: drop them.
+  // A gap directly after a fresh snapshot ends it with ListRefusal "stalled".
+  // Another outcome ends it with ListRefusal. A call's error comes back unchanged,
+  // and the next step asks again from the last answer's cursor; no call is retried
+  // inside a step. The client's deadline and cancel apply; the helper adds no time
+  // and no limit.
   observeHostsPages(after, waitMs) {
     if (typeof waitMs!=="bigint" || waitMs < 0n || waitMs > 30000n) throw new RangeError("observe wait_ms is 0..30000");
-    const _observeClient=this; let _observeTail=Promise.resolve(), _observeClosed=false;
-    return { [Symbol.asyncIterator]() { return this; },
-      next() { const _observePending=_observeTail.then(async()=>{ if(_observeClosed)return {done:true,value:undefined}; const _observePage=await _observeClient.observeHosts(after, waitMs); after=_observePage["next"];return {done:false,value:_observePage}; }); _observeTail=_observePending.catch(()=>{});return _observePending; },
-      async return() { _observeClosed=true;return {done:true,value:undefined}; } };
+    return new _ListItems((_observeCursor) => this.observeHosts(_observeCursor, waitMs), "abstraction.router/router@1", "ObserveHosts", ["changed","unchanged"], null, "next", null, after, "gap", true);
   }
 }
 export const RouterService = Object.freeze({wireName:"abstraction.router/router@1",Client:RouterClient});
 
 export class ResidentsClient {
   constructor(transport) { this._transport = transport; }
+  /** The frame transport the client calls through, the one its constructor received. */
+  get transport() { return this._transport; }
 
   async load(host, model) {
     const _args = newOAResidentsLoadArguments();

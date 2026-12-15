@@ -10,7 +10,7 @@ import (
 	identity "github.com/openabstractions/abstraction-identity"
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // ollamaFixture is an Ollama server listing installed names and holding
@@ -36,7 +36,7 @@ func ollamaFixture(t *testing.T, name string, installed, resident []string) *rou
 
 // pickOverIPC serves r through the framed router service with its installed
 // gate and returns a client for it.
-func pickOverIPC(t *testing.T, r *router.Router) *client.Client {
+func pickOverIPC(t *testing.T, r *router.Router) *client.RouterClient {
 	t.Helper()
 	if err := identity.CanEver(router.Bound); err != nil {
 		t.Skip(err)
@@ -56,7 +56,7 @@ func pickOverIPC(t *testing.T, r *router.Router) *client.Client {
 	done := make(chan error, 1)
 	go func() { done <- h.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	return client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	return client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 }
 
 // ROUTE-D3: a request naming an exact quant a server lists is served by that

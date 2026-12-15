@@ -71,6 +71,67 @@ type offerFold struct {
 	// output is the smallest output limit a counted alias states, 0 while
 	// none states one.
 	output int64
+	// reasoning is what every counted alias so far states; reasoningGap is
+	// true once one of them states none.
+	reasoning    *ReasoningSupport
+	reasoningSet bool
+	reasoningGap bool
+}
+
+// countReasoning narrows the fold's reasoning to what r shares with it: the
+// levels both have, budget when both take one, and a default both state.
+func (f *offerFold) countReasoning(r *ReasoningSupport) {
+	if f.reasoningGap {
+		return
+	}
+	if r == nil {
+		f.reasoningGap, f.reasoning = true, nil
+		return
+	}
+	if !f.reasoningSet {
+		c := cloneReasoning(r)
+		f.reasoning, f.reasoningSet = c, true
+		return
+	}
+	kept := f.reasoning.Efforts[:0]
+	for _, e := range f.reasoning.Efforts {
+		if slices.Contains(r.Efforts, e) {
+			kept = append(kept, e)
+		}
+	}
+	f.reasoning.Efforts = kept
+	f.reasoning.Budget = f.reasoning.Budget && r.Budget
+	if f.reasoning.DefaultEffort != nil && (r.DefaultEffort == nil || *r.DefaultEffort != *f.reasoning.DefaultEffort) {
+		f.reasoning.DefaultEffort = nil
+	}
+}
+
+// offerReasoning is the fold's reasoning in ReasoningEffort order, with a
+// default only when it is among the levels.
+func (f *offerFold) offerReasoning() *ReasoningSupport {
+	if f.reasoningGap || f.reasoning == nil {
+		return nil
+	}
+	r := &ReasoningSupport{Efforts: []ReasoningEffort{}, Budget: f.reasoning.Budget}
+	for _, e := range wire.ReasoningEffortValues() {
+		if slices.Contains(f.reasoning.Efforts, e) {
+			r.Efforts = append(r.Efforts, e)
+		}
+	}
+	if d := f.reasoning.DefaultEffort; d != nil && slices.Contains(r.Efforts, *d) {
+		v := *d
+		r.DefaultEffort = &v
+	}
+	return r
+}
+
+func cloneReasoning(r *ReasoningSupport) *ReasoningSupport {
+	c := &ReasoningSupport{Efforts: slices.Clone(r.Efforts), Budget: r.Budget}
+	if r.DefaultEffort != nil {
+		v := *r.DefaultEffort
+		c.DefaultEffort = &v
+	}
+	return c
 }
 
 // countOutput keeps the smaller of the fold's output limit and limit; a
@@ -254,6 +315,7 @@ func (r *Router) offerSnapshot(ctx context.Context, req Request, s snapshot, rea
 				f.unknown = append(f.unknown, h.Name+"/"+alias)
 			}
 			f.countOutput(o.Output)
+			f.countReasoning(o.Reasoning)
 			switch source := string(o.ContextSource); source {
 			case ContextEffective, ContextMaximum, ContextDefault:
 				f.count(o.Context, source)
@@ -274,6 +336,11 @@ func (r *Router) offerSnapshot(ctx context.Context, req Request, s snapshot, rea
 			f.names[a.Name] = true
 			f.local[h.Name] = true
 			f.countOutput(a.OutputLength)
+			var reasoning *ReasoningSupport
+			if a.Capabilities != nil {
+				reasoning = a.Capabilities.Reasoning
+			}
+			f.countReasoning(reasoning)
 			if !windowed {
 				continue
 			}
@@ -289,7 +356,7 @@ func (r *Router) offerSnapshot(ctx context.Context, req Request, s snapshot, rea
 
 	offers := make([]Offer, 0, len(folds))
 	for family, f := range folds {
-		o := Offer{Family: family, Title: r.familyTitle(family), Output: f.output}
+		o := Offer{Family: family, Title: r.familyTitle(family), Output: f.output, Reasoning: f.offerReasoning()}
 		for name := range f.names {
 			o.Names = append(o.Names, name)
 		}

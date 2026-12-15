@@ -15,19 +15,20 @@ target_link_libraries(my_app PRIVATE abstraction::router_client)
 ```
 
 ```cpp
-#include <abstraction/router/client.hpp>
+#include <abstraction/facade/client.hpp>
 
-abstraction::router::Client router;
-auto inventory = router.Models();
-auto hosts = router.Hosts();
+abstraction::facade::Machine machine;
+auto router = machine.resolve_router();
+auto inventory = router->models(false);
+auto hosts = router->hosts(false);
 abstraction::router::PickRequest request;
-request.model = "qwen2.5:0.5b";
-auto result = router.Pick(request);
+request.model = "tiny:0.5b";
+auto result = router->pick(request);
 ```
 
 Handle exceptions at your application's error boundary. Generated `ServiceError`
 retains `.code` and `.message`; unknown codes still mean refusal. Connection and
-codec failures also throw. `Models(true)` and `Hosts(true)` refresh the provider's
+codec failures also throw. `models(true)` and `hosts(true)` refresh the provider's
 survey; cached answers include `observation.cache_age_ms` and caller attribution.
 
 `Pick` returns the provider's verdict, including `resident`, `would-load` and

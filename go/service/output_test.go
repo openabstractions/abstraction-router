@@ -11,7 +11,7 @@ import (
 	"github.com/openabstractions/abstraction-identity/listen"
 	router "github.com/openabstractions/abstraction-router/go"
 	wire "github.com/openabstractions/abstraction-router/go/abstraction/router"
-	"github.com/openabstractions/abstraction-router/go/client"
+	client "github.com/openabstractions/abstraction-router/go/abstraction/router"
 )
 
 // TestOfferOutputIsTheSmallerStatedLimitOverIPC: two servers list one family's
@@ -46,7 +46,7 @@ func TestOfferOutputIsTheSmallerStatedLimitOverIPC(t *testing.T) {
 	go func() { done <- h.Serve(ctx) }()
 	defer func() { cancel(); <-done }()
 
-	c := client.NewWithTransport(listen.FrameClient{Endpoint: endpoint})
+	c := client.NewRouterClient(listen.FrameClient{Endpoint: endpoint})
 	got, err := c.Offer(client.OfferRequest{Placement: client.PlacementHosted, Fresh: true})
 	if err != nil || got.Outcome != wire.OfferOutcomeOffered {
 		t.Fatalf("offer %+v %v", got, err)

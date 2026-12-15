@@ -379,8 +379,8 @@ func TestReciprocalPairedReadsDoNotWaitOnTheirOwnReply(t *testing.T) {
 		if err != nil || len(states) != 1 || !states[0].Up || fromLeftModels.Load() != 1 || fromRightModels.Load() != 1 || time.Since(start) != 0 {
 			t.Fatal("reciprocal listing did not finish on the first circulation", states, err, fromLeftModels.Load(), fromRightModels.Load(), time.Since(start))
 		}
-		if _, _, err := left.OfferContext(t.Context(), hostedOffer); err != nil || fromLeftOffers.Load() != 1 || fromRightOffers.Load() != 1 || time.Since(start) != 0 {
-			t.Fatal("reciprocal Offer did not finish on the first circulation", err, fromLeftOffers.Load(), fromRightOffers.Load(), time.Since(start))
+		if _, _, err := left.OfferContext(t.Context(), hostedOffer); err != nil || fromLeftOffers.Load() != 1 || fromRightOffers.Load() != 0 || time.Since(start) != 0 {
+			t.Fatal("a paired Offer asked again on the caller's behalf or did not finish on the first circulation", err, fromLeftOffers.Load(), fromRightOffers.Load(), time.Since(start))
 		}
 	})
 }

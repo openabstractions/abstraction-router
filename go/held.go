@@ -35,6 +35,9 @@ type HeldObject struct {
 	Entry      int
 	EntryCount int
 	EntryRole  string
+	// Size is the bytes the storage owner reports for this object, zero
+	// when it reports none.
+	Size int64
 }
 
 // family is what the store's descriptor calls this object, empty when the
@@ -193,7 +196,7 @@ func (p *provenance) declare(m map[string]string, key, fam string) {
 
 // match is the one rule by which a host's shorter alias reaches a store's own
 // longer name: the name itself, and every tail of it that starts after a
-// slash, so Ollama's inventory name library/tiny:1b reaches its server's
+// slash, so a store's inventory name library/tiny:1b reaches its server's
 // tiny:1b. Both the descriptor match (declared, familyOf) and the alias match
 // (byName, Alias.HeldIn) index a store's name under match's keys, so the two
 // meet a host's alias the same way.

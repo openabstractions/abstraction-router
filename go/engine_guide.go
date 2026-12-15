@@ -23,6 +23,11 @@ func completeEngineModels(held []HeldObject, hosts []*Host, requireDigest bool) 
 	for _, host := range hosts {
 		complete[host] = map[string]bool{}
 		for _, fact := range host.EngineObjects {
+			if requireDigest && fact.Digest == "" && fact.Object != "" {
+				// A store object beside a part's digest says where the
+				// provider reads the part; the digest alone gates it.
+				continue
+			}
 			found := false
 			for _, object := range held {
 				matches := sameModelObject(fact, object)
